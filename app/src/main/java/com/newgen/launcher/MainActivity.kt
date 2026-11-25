@@ -161,7 +161,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private val fadeUiRunnable = Runnable { fadeUi() }
     private val idleRunnable = Runnable { tryEnterAmbient() }
     private val autoplayRunnable = Runnable { tryAutoplay() }
-    private val autoplayTimeout = Runnable { if (trailer.isActive && trailer.muted) step(1) }
+    private val autoplayTimeout = Runnable { if (trailer.isActive && trailer.auto) step(1) }
 
     // A muted trailer that never starts must not stall rotation.
     private val autoplayStartTimeout = Runnable {
@@ -181,8 +181,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         }
     }
 
-    private val manualTrailer get() = trailer.isActive && !trailer.muted
-    private val autoplayTrailer get() = trailer.isActive && trailer.muted
+    private val manualTrailer get() = trailer.isActive && !trailer.auto
+    private val autoplayTrailer get() = trailer.isActive && trailer.auto
 
     // region lifecycle
 
@@ -284,7 +284,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         when {
             drawerOpen -> closeDrawer()
             trailer.isActive -> {
-                if (trailer.muted) autoplaySkipId = titles.getOrNull(index)?.id
+                if (trailer.auto) autoplaySkipId = titles.getOrNull(index)?.id
                 stopTrailer()
             }
             currentFocus === btnOpen || currentFocus === btnTrailer -> focusRow()
@@ -882,7 +882,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             scheduleAutoplay() // try again shortly
             return
         }
-        trailer.play(id, muted = true)
+        trailer.play(id, muted = !settings.autoplaySound, auto = true)
         handler.removeCallbacks(autoplayTimeout)
         handler.postDelayed(autoplayTimeout, AUTOPLAY_MAX_MS)
         handler.removeCallbacks(autoplayStartTimeout)
@@ -906,15 +906,15 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     override fun onTrailerPlaying() {
         handler.removeCallbacks(autoplayStartTimeout)
         trailerContainer.fadeTo(1f, 600).start()
-        if (!trailer.muted) scheduleUiFade()
+        if (!trailer.auto) scheduleUiFade()
     }
 
     override fun onTrailerEnded() {
-        if (trailer.muted) step(1) else stopTrailer()
+        if (trailer.auto) step(1) else stopTrailer()
     }
 
     override fun onTrailerError(code: Int) {
-        val wasMuted = trailer.muted
+        val wasMuted = trailer.auto
         autoplaySkipId = titles.getOrNull(index)?.id
         stopTrailer()
         if (!wasMuted) Toast.makeText(this, "Trailer unavailable", Toast.LENGTH_SHORT).show()
@@ -1213,8 +1213,12 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             changeSettings(settings.copy(intervalSec = next(ShowcaseSettings.INTERVALS, settings.intervalSec, dir)))
         }
         header("PLAYBACK")
-        option("Trailers", { if (settings.autoplayTrailers) "Autoplay muted" else "Manual" }, { true }) { _ ->
-            changeSettings(settings.copy(autoplayTrailers = !settings.autoplayTrailers))
+        option("Trailers", {
+            if (!settings.autoplayTrailers) "Manual" else if (settings.autoplaySound) "Autoplay with sound" else "Autoplay muted"
+        }, { true }) { dir ->
+            val cur = if (!settings.autoplayTrailers) 0 else if (settings.autoplaySound) 2 else 1
+            val n = (cur + (if (dir < 0) -1 else 1)).mod(3)
+            changeSettings(settings.copy(autoplayTrailers = n != 0, autoplaySound = n == 2))
         }
         option("When music plays", { if (settings.musicView) "Music view" else "Keep movies" }, { true }) { _ ->
             changeSettings(settings.copy(musicView = !settings.musicView))
@@ -1255,7 +1259,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             handler.postDelayed(applySettingsRunnable, 600)
         }
         if (s.intervalSec != old.intervalSec) restartRotation()
-        if (s.autoplayTrailers != old.autoplayTrailers) {
+        if (s.autoplayTrailers != old.autoplayTrailers || s.autoplaySound != old.autoplaySound) {
+            if (autoplayTrailer) stopTrailer()
             if (s.autoplayTrailers) { autoplaySkipId = null; scheduleAutoplay() }
             else if (autoplayTrailer) stopTrailer()
         }

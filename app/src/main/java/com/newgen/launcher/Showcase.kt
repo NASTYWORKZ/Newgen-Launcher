@@ -150,6 +150,7 @@ class ShowcaseRepository(context: Context) {
                 val y = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
                 listOf("$BASE/catalog/$type/year/genre=$y.json", "$BASE/catalog/$type/year/genre=${y - 1}.json")
             }
+            ShowcaseSettings.ListKind.ALLTIME -> return allTime(type, s.genre)
             else -> {
                 val id = s.list.catalogId
                 val g = s.genre
@@ -166,6 +167,21 @@ class ShowcaseRepository(context: Context) {
         }
         return emptyList()
     }
+
+    /** Curated all-time greats (IMDb ids, checked against Cinemeta); a fresh random pick each fetch. */
+    private fun allTime(type: String, genre: String?): List<Title> {
+        val ids = (if (type == "movie") ALLTIME_MOVIES else ALLTIME_SERIES).trim().split(" ").shuffled()
+        val wanted = if (genre == null) ids.take(40) else ids
+        return wanted.parallelStream().map { id ->
+            runCatching {
+                JSONObject(get("$BASE/meta/$type/$id.json")).optJSONObject("meta")?.let { Title.fromCinemeta(it, type) }
+            }.getOrNull()
+        }.collect(java.util.stream.Collectors.toList()).filterNotNull()
+            .filter { genre == null || it.genres.any { g -> g.equals(genre, ignoreCase = true) } }
+    }
+
+    private val ALLTIME_MOVIES = "tt0047478 tt0050083 tt0060196 tt0062622 tt0066921 tt0068646 tt0070735 tt0071562 tt0073486 tt0075314 tt0076759 tt0078748 tt0078788 tt0080684 tt0081505 tt0082971 tt0086190 tt0086250 tt0086879 tt0088763 tt0090605 tt0093058 tt0095327 tt0099685 tt0102926 tt0103064 tt0105236 tt0108052 tt0109830 tt0110357 tt0110413 tt0110912 tt0111161 tt0112573 tt0114369 tt0114709 tt0114814 tt0118799 tt0119217 tt0119698 tt0120689 tt0120737 tt0120815 tt0133093 tt0137523 tt0167260 tt0167261 tt0169547 tt0172495 tt0208092 tt0209144 tt0211915 tt0245429 tt0253474 tt0264464 tt0317248 tt0338013 tt0361748 tt0372784 tt0405094 tt0407887 tt0434409 tt0468569 tt0482571 tt0816692 tt0910970 tt0993846 tt1130884 tt1345836 tt1375666 tt1392190 tt15239678 tt15398776 tt1853728 tt2582802 tt4154756 tt4154796 tt4633694 tt6751668 tt7286456"
+    private val ALLTIME_SERIES = "tt0081846 tt0096697 tt0098904 tt0098936 tt0106179 tt0108778 tt0118421 tt0121955 tt0141842 tt0185906 tt0303461 tt0306414 tt0348914 tt0367279 tt0374463 tt0386676 tt0407362 tt0411008 tt0412142 tt0417299 tt0460649 tt0472954 tt0475784 tt0773262 tt0795176 tt0804503 tt0877057 tt0903747 tt0944947 tt10048342 tt11126994 tt11280740 tt1190634 tt1266020 tt1355642 tt1439629 tt1474684 tt1475582 tt1520211 tt1586680 tt1632701 tt1856010 tt1870479 tt2085059 tt2306299 tt2356777 tt2395695 tt2401256 tt2442560 tt2560140 tt2707408 tt2802850 tt2861424 tt3032476 tt3581920 tt4574334 tt4786824 tt5071412 tt5290382 tt5491994 tt5753856 tt7366338 tt7660850 tt8111088 tt8420184 tt9253284"
 
     private fun withMetaTrailer(t: Title): Title {
         val meta = JSONObject(get("$BASE/meta/${t.type}/${t.id}.json")).optJSONObject("meta") ?: return t

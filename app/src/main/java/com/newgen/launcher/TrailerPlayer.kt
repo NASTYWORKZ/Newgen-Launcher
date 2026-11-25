@@ -42,16 +42,22 @@ class TrailerPlayer(
     var muted = false
         private set
 
+    /** True while this is an autoplayed trailer (muted or not); [unmute] makes it a normal one. */
+    var auto = false
+        private set
+
     fun unmute() {
         muted = false
+        auto = false
         webView?.evaluateJavascript("try{player.unMute();player.setVolume(100);}catch(x){}", null)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun play(id: String, muted: Boolean = false) {
+    fun play(id: String, muted: Boolean = false, auto: Boolean = muted) {
         stop()
         videoId = id
         this.muted = muted
+        this.auto = auto
         val myToken = ++token
         val wv = WebView(context).apply {
             setBackgroundColor(Color.BLACK)

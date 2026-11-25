@@ -12,6 +12,8 @@ data class ShowcaseSettings(
     val musicView: Boolean = true,
     /** Autoplay trailers muted behind the UI. */
     val autoplayTrailers: Boolean = false,
+    /** Autoplayed trailers play with sound instead of muted. */
+    val autoplaySound: Boolean = false,
 ) {
     /** Only these fields decide which catalogue is fetched. */
     fun catalogKey() = Triple(show, list, effectiveGenre)
@@ -26,7 +28,8 @@ data class ShowcaseSettings(
     enum class ListKind(val label: String, val catalogId: String) {
         POPULAR("Popular", "top"),
         NEW("New", "year"),
-        TOP("Top rated", "imdbRating"),
+        TOP("Featured", "imdbRating"),
+        ALLTIME("Top rated all time", ""),
     }
 
     /** Genre only applies to top/imdbRating (for "year" the genre extra is the year itself). */
@@ -46,6 +49,7 @@ data class ShowcaseSettings(
             .putInt("interval", intervalSec)
             .putBoolean("musicView", musicView)
             .putBoolean("autoplayTrailers", autoplayTrailers)
+            .putBoolean("autoplaySound", autoplaySound)
             .apply()
     }
 
@@ -70,6 +74,7 @@ data class ShowcaseSettings(
                 intervalSec = p.getInt("interval", 15).takeIf { it in INTERVALS } ?: 15,
                 musicView = p.getBoolean("musicView", true),
                 autoplayTrailers = p.getBoolean("autoplayTrailers", false),
+                autoplaySound = p.getBoolean("autoplaySound", false),
             )
             return s.sanitized()
         }
