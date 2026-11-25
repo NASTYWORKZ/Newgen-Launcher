@@ -928,8 +928,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun fadeUi() {
         if (!manualTrailer || drawerOpen) return
         uiFaded = true
-        uiLayer.fadeTo(0.12f, 600).start()
-        scrims.forEach { it.fadeTo(0.25f, 600).start() }
+        uiLayer.fadeTo(0f, 600).start()
+        scrims.forEach { it.fadeTo(0f, 600).start() }
     }
 
     private fun showUi() {
