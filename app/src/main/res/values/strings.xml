@@ -11,4 +11,5 @@
     <string name="app_info">App info</string>
     <string name="uninstall">Uninstall</string>
     <string name="background">Settings</string>
+    <string name="home_override_desc">Opens NewGen whenever the built-in home screen appears, so the Home button goes to NewGen.</string>
 </resources>

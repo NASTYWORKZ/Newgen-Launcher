@@ -55,6 +55,8 @@ class AppCardAdapter(
         private val dim: View = v.findViewById(R.id.dim)
         private val ring: View = v.findViewById(R.id.ring)
         private val label: TextView = v.findViewById(R.id.label)
+        private lateinit var glow: GlowView
+        private var breathe: android.animation.ValueAnimator? = null
 
         init {
             card.clipToOutline = true
@@ -75,6 +77,14 @@ class AppCardAdapter(
                 icon.layoutParams.height = (32 * d).toInt()
                 iconLabel.visibility = View.GONE
             }
+            // Coloured breathing halo behind the card, in place of a plain white focus box.
+            val pad = 18 * d
+            val clp = card.layoutParams as FrameLayout.LayoutParams
+            glow = GlowView(v.context, pad, 9 * d).apply { alpha = 0f }
+            (v as ViewGroup).addView(glow, 0, FrameLayout.LayoutParams(
+                clp.width + (2 * pad).toInt(), clp.height + (2 * pad).toInt(),
+                android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL,
+            ).apply { topMargin = -pad.toInt() })
             v.setOnFocusChangeListener { _, has ->
                 animateFocus(has)
                 if (has) bindingAdapterPosition.takeIf { it >= 0 }?.let(onFocus)
@@ -138,12 +148,38 @@ class AppCardAdapter(
                 // The focused label under the card already names the app; the tiny inner label was unreadable.
                 iconLabel.visibility = View.GONE
             }
+            val c = if (app.isSpecial) GlowView.NEUTRAL else GlowView.dominantColor(app.packageName, app.banner ?: app.icon)
+            glow.color = c
+            (ring.background?.mutate() as? android.graphics.drawable.GradientDrawable)?.setStroke(
+                (1.5f * itemView.resources.displayMetrics.density).toInt().coerceAtLeast(2),
+                androidx.core.graphics.ColorUtils.blendARGB(c, 0xFFFFFFFF.toInt(), 0.35f))
             applyFocusState(itemView.hasFocus() || itemView.isFocused)
+        }
+
+        /** Slow pulse of the halo while focused. Compensates for the system animation-speed setting. */
+        private fun setBreathing(on: Boolean) {
+            breathe?.cancel(); breathe = null
+            if (!on) return
+            val scale = android.provider.Settings.Global.getFloat(
+                itemView.context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            if (scale <= 0f) { glow.alpha = 0.9f; return }
+            breathe = android.animation.ValueAnimator.ofFloat(0.5f, 1f).apply {
+                duration = (BREATHE_MS / scale).toLong()
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+                addUpdateListener { glow.alpha = it.animatedValue as Float }
+                start()
+            }
         }
 
         private fun applyFocusState(focused: Boolean) {
             val s = if (focused) FOCUS_SCALE else 1f
             card.scaleX = s; card.scaleY = s
+            glow.scaleX = s; glow.scaleY = s
+            glow.animate().cancel()
+            glow.alpha = if (focused) 0.9f else 0f
+            setBreathing(focused)
             ring.alpha = if (focused) 1f else 0f
             dim.alpha = if (focused) 0f else 1f
             label.alpha = labelAlpha(focused)
@@ -163,6 +199,8 @@ class AppCardAdapter(
             card.animate().scaleX(s).scaleY(s).translationZ(if (focused) elevation() else 0f)
                 .setDuration(ANIM).setInterpolator(DecelerateInterpolator()).start()
             ring.animate().alpha(if (focused) 1f else 0f).setDuration(ANIM).start()
+            glow.animate().scaleX(s).scaleY(s).setDuration(ANIM).setInterpolator(DecelerateInterpolator()).start()
+            if (focused) setBreathing(true) else { setBreathing(false); glow.animate().alpha(0f).setDuration(ANIM).start() }
             dim.animate().alpha(if (focused) 0f else 1f).setDuration(ANIM).start()
             label.animate().alpha(labelAlpha(focused)).setDuration(ANIM).start()
             itemView.translationZ = if (focused) 1f else 0f
@@ -172,5 +210,6 @@ class AppCardAdapter(
     companion object {
         const val FOCUS_SCALE = 1.12f
         const val ANIM = 220L
+        const val BREATHE_MS = 1700L
     }
 }
