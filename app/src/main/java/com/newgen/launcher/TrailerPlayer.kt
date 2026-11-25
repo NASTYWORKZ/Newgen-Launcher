@@ -1,0 +1,153 @@
+package com.newgen.launcher
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+
+/**
+ * Plays a YouTube trailer full-screen in a WebView using the official IFrame API.
+ * The page is loaded with a real https base URL so the embed gets an origin/referrer
+ * (otherwise YouTube refuses with error 152/153).
+ */
+class TrailerPlayer(
+    private val context: Context,
+    private val container: FrameLayout,
+    private val listener: Listener,
+) {
+    interface Listener {
+        fun onTrailerPlaying()
+        fun onTrailerEnded()
+        fun onTrailerError(code: Int)
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var webView: WebView? = null
+    private var token = 0
+    var videoId: String? = null
+        private set
+
+    val isActive get() = videoId != null
+
+    /** True while playing muted (autoplay); [unmute] turns it into a normal trailer. */
+    var muted = false
+        private set
+
+    fun unmute() {
+        muted = false
+        webView?.evaluateJavascript("try{player.unMute();player.setVolume(100);}catch(x){}", null)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun play(id: String, muted: Boolean = false) {
+        stop()
+        videoId = id
+        this.muted = muted
+        val myToken = ++token
+        val wv = WebView(context).apply {
+            setBackgroundColor(Color.BLACK)
+            isFocusable = false
+            isFocusableInTouchMode = false
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.setSupportZoom(false)
+            webViewClient = WebViewClient()
+            webChromeClient = object : WebChromeClient() {
+                // Hide the grey default video poster.
+                override fun getDefaultVideoPoster() =
+                    android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+            }
+            addJavascriptInterface(Bridge(myToken), "NewGen")
+        }
+        container.removeAllViews()
+        container.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        container.alpha = 0f
+        container.visibility = View.VISIBLE
+        wv.loadDataWithBaseURL(ORIGIN + "/", html(id, muted), "text/html", "utf-8", null)
+        webView = wv
+    }
+
+    fun stop() {
+        token++
+        videoId = null
+        webView?.let { wv ->
+            container.removeView(wv)
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.onPause()
+            wv.removeAllViews()
+            wv.destroy()
+        }
+        webView = null
+        container.visibility = View.GONE
+        container.alpha = 0f
+    }
+
+    private inner class Bridge(private val myToken: Int) {
+        @JavascriptInterface
+        fun onState(state: Int) {
+            main.post {
+                if (myToken != token) return@post
+                when (state) {
+                    1 -> listener.onTrailerPlaying()
+                    0 -> listener.onTrailerEnded()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onError(code: Int) {
+            Log.w("NewGen", "Trailer error $code")
+            main.post { if (myToken == token) listener.onTrailerError(code) }
+        }
+    }
+
+    private fun html(id: String, muted: Boolean) = """
+<!DOCTYPE html>
+<html><head>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}
+#player{position:absolute;top:0;left:0;width:100%;height:100%;border:0}
+</style></head>
+<body>
+<div id="player"></div>
+<script>
+var tag=document.createElement('script');tag.src='https://www.youtube.com/iframe_api';
+document.body.appendChild(tag);
+var player;
+// cc_load_policy alone does not stop auto-captions; unload the module whenever the API changes.
+function noCaptions(){try{player.unloadModule('captions');player.unloadModule('cc');player.setOption('captions','track',{});}catch(x){}}
+function onYouTubeIframeAPIReady(){
+  player=new YT.Player('player',{
+    width:'100%',height:'100%',videoId:'$id',
+    playerVars:{autoplay:1,controls:0,disablekb:1,fs:0,rel:0,iv_load_policy:3,modestbranding:1,
+      playsinline:1,cc_load_policy:0,enablejsapi:1,origin:'$ORIGIN'},
+    events:{
+      onReady:function(e){
+        try{ if($muted){e.target.mute();}else{e.target.unMute();e.target.setVolume(100);} }catch(x){}
+        noCaptions(); e.target.playVideo();},
+      onApiChange:function(e){noCaptions();},
+      onStateChange:function(e){if(e.data==1){noCaptions();} NewGen.onState(e.data);},
+      onError:function(e){NewGen.onError(e.data);}
+    }});
+}
+</script>
+</body></html>
+""".trimIndent()
+
+    companion object {
+        const val ORIGIN = "https://com.newgen.launcher"
+    }
+}

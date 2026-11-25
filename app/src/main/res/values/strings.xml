@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">NewGen</string>
+    <string name="open">OPEN</string>
+    <string name="trailer">TRAILER</string>
+    <string name="stop">STOP</string>
+    <string name="all_apps">All apps</string>
+    <string name="add_fav">Add to favourites</string>
+    <string name="remove_fav">Remove from favourites</string>
+    <string name="move_left">Move left</string>
+    <string name="move_right">Move right</string>
+    <string name="app_info">App info</string>
+    <string name="uninstall">Uninstall</string>
+    <string name="background">Settings</string>
+</resources>
