@@ -119,3 +119,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - NewGen has no analytics and no account. The only network requests are to Cinemeta, the artwork it links to, and YouTube when a trailer plays.
 
 Not affiliated with Nuvio, Stremio, Spotify, SoundCloud, NVIDIA or Amazon.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
