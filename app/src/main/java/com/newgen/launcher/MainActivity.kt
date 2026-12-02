@@ -145,7 +145,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private var drawerOpen = false
     private var started = false
     private var ambient = false
-    private var ambientDesc = false // ambient entered with Up: description stays
+    private var ambientDesc = false // fullscreen hero with the description (Up or idle)
+    private var ambientByUser = false // entered with Up: Left/Right browse titles, no music view
     private var musicMode = false
     private var swallowKeyUp = -1
     private var menu: PopupWindow? = null
@@ -431,6 +432,17 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (code in PASS_THROUGH_KEYS) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN) resetIdle()
         if (ambient) {
+            // Fullscreen hero (entered with Up) or fullscreen clicked trailer: Left/Right browse titles
+            // without leaving it; a clicked trailer moves on to that title's trailer.
+            val browse = if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else 0
+            if ((ambientByUser || manualTrailer) && browse != 0) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    val playTrailer = manualTrailer
+                    step(browse)
+                    if (playTrailer) startTrailer()
+                }
+                return true
+            }
             // The first key only wakes the UI; focus stays where it was.
             if (event.action == KeyEvent.ACTION_DOWN) {
                 swallowKeyUp = code
@@ -454,7 +466,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                     KeyEvent.KEYCODE_DPAD_DOWN -> { focusRow(); return true }
                     KeyEvent.KEYCODE_DPAD_UP -> {
                         // Up past the pills: fullscreen backdrop, logo + info + description bottom-left.
-                        if (titles.isNotEmpty() && !trailer.isActive) enterAmbient(showDesc = true)
+                        if (titles.isNotEmpty() && !manualTrailer) enterAmbient(showDesc = true, byUser = true)
                         return true
                     }
                 }
@@ -519,12 +531,13 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun tryEnterAmbient() {
         val busy = !started || drawerOpen || menu != null || settingsPopup != null || manualTrailer || titles.isEmpty()
         if (busy || ambient) { resetIdle(); return }
-        enterAmbient()
+        enterAmbient(showDesc = true) // idle screensaver: same fullscreen hero as Up, titles keep rotating
     }
 
-    private fun enterAmbient(showDesc: Boolean = false) {
+    private fun enterAmbient(showDesc: Boolean = false, byUser: Boolean = false) {
         ambient = true
         ambientDesc = showDesc
+        ambientByUser = byUser
         row.animate().alpha(0f).translationY(24 * dp).setDuration(AMBIENT_MS).setStartDelay(0).setInterpolator(easeInOut).start()
         descView.fadeTo(if (showDesc) 1f else 0f, AMBIENT_MS).start()
         pills.fadeTo(0f, AMBIENT_MS).start()
@@ -547,6 +560,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (!ambient) return
         ambient = false
         ambientDesc = false
+        ambientByUser = false
         setMusicMode(false, animate)
         val d = if (animate) ENTRANCE_MS else 0L
         row.animate().alpha(1f).translationY(0f).setDuration(d).setStartDelay(0).setInterpolator(easeOut).start()
@@ -559,7 +573,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     }
 
     private fun updateMusicMode() {
-        setMusicMode(ambient && !ambientDesc && npPlaying && settings.musicView && !trailer.isActive, animate = true)
+        setMusicMode(ambient && !ambientByUser && npPlaying && settings.musicView && !trailer.isActive, animate = true)
     }
 
     private fun setMusicMode(on: Boolean, animate: Boolean) {
