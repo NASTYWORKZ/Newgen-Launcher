@@ -143,9 +143,9 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     // ui state
     private var drawerOpen = false
-    private var uiFaded = false
     private var started = false
     private var ambient = false
+    private var ambientDesc = false // ambient entered with Up: description stays
     private var musicMode = false
     private var swallowKeyUp = -1
     private var menu: PopupWindow? = null
@@ -443,14 +443,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             return true
         }
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 && code == swallowKeyUp) return true
-        if (manualTrailer && code != KeyEvent.KEYCODE_BACK) {
-            if (uiFaded) {
-                if (event.action == KeyEvent.ACTION_DOWN) showUi()
-                scheduleUiFade()
-                return true
-            }
-            scheduleUiFade()
-        }
+        if (manualTrailer && code != KeyEvent.KEYCODE_BACK) scheduleUiFade()
         if (event.action == KeyEvent.ACTION_DOWN && !drawerOpen) {
             val f = currentFocus
             if (f === btnOpen || f === btnTrailer) {
@@ -459,7 +452,11 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                     KeyEvent.KEYCODE_DPAD_RIGHT ->
                         if (f === btnTrailer || !btnTrailer.isVisible) { step(1); return true }
                     KeyEvent.KEYCODE_DPAD_DOWN -> { focusRow(); return true }
-                    KeyEvent.KEYCODE_DPAD_UP -> return true
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        // Up past the pills: fullscreen backdrop, logo + info + description bottom-left.
+                        if (titles.isNotEmpty() && !trailer.isActive) enterAmbient(showDesc = true)
+                        return true
+                    }
                 }
             } else if (f != null && isInRow(f)) {
                 val holder = row.findContainingViewHolder(f)
@@ -525,10 +522,11 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         enterAmbient()
     }
 
-    private fun enterAmbient() {
+    private fun enterAmbient(showDesc: Boolean = false) {
         ambient = true
+        ambientDesc = showDesc
         row.animate().alpha(0f).translationY(24 * dp).setDuration(AMBIENT_MS).setStartDelay(0).setInterpolator(easeInOut).start()
-        descView.fadeTo(0f, AMBIENT_MS).start()
+        descView.fadeTo(if (showDesc) 1f else 0f, AMBIENT_MS).start()
         pills.fadeTo(0f, AMBIENT_MS).start()
         retargetAmbientInfo(AMBIENT_MOVE_MS)
         updateMusicMode()
@@ -537,7 +535,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     /** Logo + meta lines slide to the bottom-left margin at 80% scale. */
     private fun retargetAmbientInfo(duration: Long) {
         if (!ambient) return
-        val anchor = listOf(ratingLine, genreLine, titleBox).first { it.isVisible }
+        val anchor = listOfNotNull(descView.takeIf { ambientDesc }, ratingLine, genreLine, titleBox).first { it.isVisible }
         infoBlock.pivotX = 0f
         infoBlock.pivotY = anchor.bottom.toFloat()
         val target = (root.height - 48 * dp) - (infoBlock.top + anchor.bottom)
@@ -548,6 +546,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun exitAmbient(animate: Boolean) {
         if (!ambient) return
         ambient = false
+        ambientDesc = false
         setMusicMode(false, animate)
         val d = if (animate) ENTRANCE_MS else 0L
         row.animate().alpha(1f).translationY(0f).setDuration(d).setStartDelay(0).setInterpolator(easeOut).start()
@@ -556,10 +555,11 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         infoBlock.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
             .setDuration(d).setStartDelay(0).setInterpolator(easeOut).start()
         resetIdle()
+        scheduleUiFade() // a clicked trailer drops back to the logo view after a while
     }
 
     private fun updateMusicMode() {
-        setMusicMode(ambient && npPlaying && settings.musicView && !trailer.isActive, animate = true)
+        setMusicMode(ambient && !ambientDesc && npPlaying && settings.musicView && !trailer.isActive, animate = true)
     }
 
     private fun setMusicMode(on: Boolean, animate: Boolean) {
@@ -708,7 +708,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 updateTrailerButton()
                 parts.forEachIndexed { i, v ->
                     v.translationY = -8 * dp
-                    val target = if (ambient && (v === descView)) 0f else 1f
+                    val target = if (ambient && !ambientDesc && (v === descView)) 0f else 1f
                     v.animate().alpha(target).translationY(0f).setDuration(IN_MS).setStartDelay(i * STAGGER_MS)
                         .setInterpolator(easeOut).start()
                 }
@@ -925,15 +925,13 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (manualTrailer) handler.postDelayed(fadeUiRunnable, UI_FADE_DELAY_MS)
     }
 
+    /** Clicked trailer: same look as autoplay ambient, the logo + info sit bottom-left over the video. */
     private fun fadeUi() {
-        if (!manualTrailer || drawerOpen) return
-        uiFaded = true
-        uiLayer.fadeTo(0f, 600).start()
-        scrims.forEach { it.fadeTo(0f, 600).start() }
+        if (!manualTrailer || drawerOpen || menu != null || settingsPopup != null || ambient) return
+        enterAmbient()
     }
 
     private fun showUi() {
-        uiFaded = false
         uiLayer.fadeTo(1f, 220).start()
         scrims.forEach { it.fadeTo(1f, 220).start() }
     }
