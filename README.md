@@ -100,14 +100,14 @@ Needs JDK 17+ and the Android SDK (compileSdk 34). Put your SDK path in `local.p
 sdk.dir=C:/path/to/Android/Sdk
 ```
 
-Then:
+Then, with Gradle 9.1 (there is no wrapper in the repo):
 
 ```sh
 gradle assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`build-install.sh` does the same using the JDK, SDK and Gradle bundled with a Unity install, which is how the releases are built.
+`build-install.sh` does the same using the JDK and Gradle 9.1 bundled with a Unity install, which is how the releases are built.
 
 ## Notes
 
@@ -116,7 +116,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - Some logos come straight from the catalogue and don't always match the title.
 - Trailers play through YouTube's embedded player.
 - Requires Android 8.0 (API 26) or newer. Tested on an NVIDIA Shield (Android 11) and a Fire TV Stick 4K Max (Fire OS 7).
-- NewGen has no analytics and no account. The only network requests are to Cinemeta, the artwork it links to, and YouTube when a trailer plays.
+- NewGen has no analytics and no account. The only network requests are to Cinemeta, the artwork it links to, YouTube when a trailer plays, and Cloudflare (speed.cloudflare.com) when you run the speed test in settings.
 
 Not affiliated with Nuvio, Stremio, Spotify, SoundCloud, NVIDIA or Amazon.
 

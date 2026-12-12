@@ -49,6 +49,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.imageLoader
 import coil.request.ImageRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -124,12 +125,14 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private var index = 0
     private var frontIsA = true
     private var backdropToken = 0
+    private var backdropRequest: coil.request.Disposable? = null
     private var currentBackdrop: Drawable? = null
     private var kenBurnsDir = false
     private lateinit var kenBurnsA: ObjectAnimator
     private lateinit var kenBurnsB: ObjectAnimator
     private lateinit var rotationAnim: ObjectAnimator
     private var logoToken = 0
+    private var logoRequest: coil.request.Disposable? = null
     private var logoJob: Job? = null
     private var loadJob: Job? = null
     private var settings = ShowcaseSettings()
@@ -137,6 +140,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     // apps state
     private var allApps: List<AppEntry> = emptyList()
+    private var drawerBgJob: Job? = null
     private var favourites: MutableList<String> = mutableListOf()
     private var lastRowPosition = 0
     private var initialFocusDone = false
@@ -151,12 +155,16 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private var swallowKeyUp = -1
     private var menu: PopupWindow? = null
     private var settingsPopup: PopupWindow? = null
+    private val settingsPanel by lazy { SettingsPanel(this, scope, root, { settings }, ::changeSettings) }
 
     // now playing state
     private var npInfo: NowPlayingInfo? = null
     private var npArtKey: String? = null
     private var npArtBitmap: Bitmap? = null
     private var npGlowBitmap: Bitmap? = null
+    private var npBlurBitmap: Bitmap? = null
+    private var npArtToken = 0
+    private var npArtJob: Job? = null
     private var npPlaying = false
 
     private val fadeUiRunnable = Runnable { fadeUi() }
@@ -164,11 +172,13 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private val autoplayRunnable = Runnable { tryAutoplay() }
     private val autoplayTimeout = Runnable { if (trailer.isActive && trailer.auto) step(1) }
 
-    // A muted trailer that never starts must not stall rotation.
+    // A trailer that never starts must not stall rotation (autoplay) or leave the screen stuck on STOP (clicked).
     private val autoplayStartTimeout = Runnable {
         if (autoplayTrailer) {
             autoplaySkipId = titles.getOrNull(index)?.id
             stopTrailer()
+        } else if (manualTrailer) {
+            onTrailerError(-1)
         }
     }
     private val applySettingsRunnable = Runnable { loadShowcase(userChange = true) }
@@ -529,6 +539,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     }
 
     private fun tryEnterAmbient() {
+        if (!started) return // not on screen; onResume restarts the idle timer
         val busy = !started || drawerOpen || menu != null || settingsPopup != null || manualTrailer || titles.isEmpty()
         if (busy || ambient) { resetIdle(); return }
         enterAmbient(showDesc = true) // idle screensaver: same fullscreen hero as Up, titles keep rotating
@@ -581,7 +592,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         musicMode = on
         val d = if (animate) 900L else 0L
         if (on) {
-            npArtBitmap?.let { bmp -> runCatching { Visuals.blur(bmp) }.getOrNull()?.let(musicBg::setImageBitmap) }
+            npBlurBitmap?.let(musicBg::setImageBitmap) // a blur still being made is set by setArt
             musicBg.setColorFilter(Color.argb(115, 0, 0, 0), PorterDuff.Mode.SRC_ATOP)
             musicBg.visibility = View.VISIBLE
             musicBg.fadeTo(1f, d).start()
@@ -612,13 +623,16 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         loadJob = scope.launch {
             val cached = showcase.loadCache(sel)
             if (cached.isNotEmpty()) setTitles(cached, replace = userChange)
-            val fresh = runCatching { showcase.fetch(sel) }.getOrDefault(emptyList())
+            val result = runCatching { showcase.fetch(sel) }
+            result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            val fresh = result.getOrDefault(emptyList())
             if (sel.catalogKey() != settings.catalogKey()) return@launch
             when {
                 fresh.isNotEmpty() -> setTitles(fresh, replace = userChange && cached.isEmpty())
                 // Nothing for this selection: keep the previous list on screen.
-                cached.isEmpty() && userChange ->
-                    Toast.makeText(this@MainActivity, "Nothing found", Toast.LENGTH_SHORT).show()
+                cached.isEmpty() && userChange -> Toast.makeText(
+                    this@MainActivity, if (result.isFailure) "No connection" else "Nothing found", Toast.LENGTH_SHORT,
+                ).show()
             }
         }
     }
@@ -632,9 +646,16 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             showTitle(first = wasEmpty)
             restartRotation()
         } else {
-            val currentId = titles.getOrNull(index)?.id
-            titles = list
-            index = list.indexOfFirst { it.id == currentId }.takeIf { it >= 0 } ?: (index % list.size)
+            val current = titles.getOrNull(index)
+            val at = list.indexOfFirst { it.id == current?.id }
+            if (at >= 0 || current == null) {
+                titles = list
+                index = if (at >= 0) at else index % list.size
+            } else {
+                // The refresh dropped the title on screen: keep it in place so Open and Trailer still match the hero.
+                index = index.coerceAtMost(list.size)
+                titles = list.toMutableList().apply { add(index, current) }
+            }
             updateTrailerButton()
             updateRotation()
         }
@@ -717,7 +738,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                     .setInterpolator(easeInOut).start()
             }
             handler.postDelayed({
-                if (titles.getOrNull(index) !== t) return@postDelayed
+                if (titles.getOrNull(index)?.id != t.id) return@postDelayed // a refresh swaps in new objects
                 bindInfo(t)
                 updateTrailerButton()
                 parts.forEachIndexed { i, v ->
@@ -751,7 +772,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         } else {
             titleView.visibility = View.INVISIBLE
             logo.visibility = View.INVISIBLE
-            imageLoader.enqueue(
+            logoRequest?.dispose()
+            logoRequest = imageLoader.enqueue(
                 ImageRequest.Builder(this).data(t.logo).allowHardware(false)
                     .target(
                         onSuccess = { d ->
@@ -815,7 +837,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             .allowHardware(false)
             .target(onSuccess = { d -> if (token == backdropToken) crossfadeBackdrop(d) })
             .build()
-        imageLoader.enqueue(req)
+        backdropRequest?.dispose() // holding Left/Right must not queue a download per title passed
+        backdropRequest = imageLoader.enqueue(req)
     }
 
     private fun crossfadeBackdrop(d: Drawable) {
@@ -876,6 +899,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         val id = titles.getOrNull(index)?.trailer ?: return
         handler.removeCallbacks(autoplayRunnable)
         trailer.play(id)
+        handler.removeCallbacks(autoplayStartTimeout)
+        handler.postDelayed(autoplayStartTimeout, AUTOPLAY_START_TIMEOUT_MS)
         btnTrailer.setText(R.string.stop)
         updateRotation()
         updateGlow()
@@ -960,7 +985,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 val l = apps.loadApps()
                 val f = apps.favourites()
                 val installed = l.mapTo(HashSet()) { it.packageName }
-                val pruned = f.filter { it in installed }.toMutableList()
+                // An empty list means the query failed, not that everything was uninstalled: keep the favourites.
+                val pruned = if (l.isEmpty()) f.toMutableList() else f.filter { it in installed }.toMutableList()
                 if (pruned.size != f.size) apps.saveFavourites(pruned)
                 l to pruned
             }
@@ -998,7 +1024,17 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         menu?.dismiss()
         if (autoplayTrailer) stopTrailer()
         updateRotation()
-        drawerBg.setImageBitmap(blurredBackdrop())
+        drawerBgJob?.cancel()
+        val src = (currentBackdrop as? BitmapDrawable)?.bitmap
+        if (src == null) {
+            drawerBg.setImageBitmap(null)
+        } else {
+            // Scaled off the UI thread; the drawer is still fading in when it lands.
+            drawerBgJob = scope.launch {
+                val bg = withContext(Dispatchers.Default) { blurredBackdrop(src) }
+                if (drawerOpen) drawerBg.setImageBitmap(bg)
+            }
+        }
         drawerAdapter.submit(allApps)
         grid.scrollToPosition(0)
         uiLayer.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -1011,6 +1047,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun closeDrawer() {
         if (!drawerOpen) return
         drawerOpen = false
+        drawerBgJob?.cancel()
         menu?.dismiss()
         uiLayer.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         lastRowPosition = rowAdapter.itemCount - 2
@@ -1024,8 +1061,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         updateRotation()
     }
 
-    private fun blurredBackdrop(): Bitmap? {
-        val src = (currentBackdrop as? BitmapDrawable)?.bitmap ?: return null
+    private fun blurredBackdrop(src: Bitmap): Bitmap? {
         return runCatching {
             val small = Bitmap.createScaledBitmap(src, 48, 27, true)
             val mid = Bitmap.createScaledBitmap(small, 192, 108, true)
@@ -1137,127 +1173,24 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     // region settings
 
-    /** Centred settings overlay over a 50% scrim, same visual language as the long-press menu. */
+    /** Settings overlay (see [SettingsPanel]); MainActivity only tracks it and restores its own state on dismiss. */
     private fun showSettings() {
         menu?.dismiss()
         settingsPopup?.dismiss()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = ContextCompat.getDrawable(context, R.drawable.menu_bg)
-            val p = (8 * dp).toInt()
-            setPadding(p, p, p, p)
-        }
-        fun header(text: String) {
-            box.addView(TextView(this).apply {
-                this.text = text
-                letterSpacing = 0.14f
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-                setTextColor(0x80FFFFFF.toInt())
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                val top = if (box.childCount == 0) 6 else 14
-                setPadding((14 * dp).toInt(), (top * dp).toInt(), 0, (6 * dp).toInt())
-            })
-        }
-        val refreshers = mutableListOf<() -> Unit>()
-        var firstOption: View? = null
-        fun option(label: String, value: () -> String, enabled: () -> Boolean, cycle: (Int) -> Unit) {
-            val valueView = TextView(this).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                setTextColor(ContextCompat.getColorStateList(context, R.color.pill_text))
-                gravity = Gravity.END
-                isDuplicateParentStateEnabled = true
-                layoutParams = LinearLayout.LayoutParams((160 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-            }
-            val rowView = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = ContextCompat.getDrawable(context, R.drawable.menu_item_bg)
-                setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
-                isFocusable = true
-                isClickable = true
-                addView(TextView(context).apply {
-                    text = label
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setTextColor(ContextCompat.getColorStateList(context, R.color.menu_label))
-                    isDuplicateParentStateEnabled = true
-                    layoutParams = LinearLayout.LayoutParams((130 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-                })
-                addView(valueView)
-            }
-            val refresh = {
-                val on = enabled()
-                rowView.isFocusable = on
-                rowView.alpha = if (on) 1f else 0.35f
-                valueView.text = if (on) "‹  ${value()}  ›" else value()
-            }
-            refreshers += refresh
-            rowView.setOnClickListener { cycle(1); refreshers.forEach { it() } }
-            rowView.setOnKeyListener { _, keyCode, event ->
-                val dir = when (keyCode) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> -1
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> 1
-                    else -> return@setOnKeyListener false
-                }
-                if (event.action == KeyEvent.ACTION_DOWN) { cycle(dir); refreshers.forEach { it() } }
-                true
-            }
-            box.addView(rowView)
-            if (firstOption == null) firstOption = rowView
-            refresh()
-        }
-
-        fun <T> next(list: List<T>, cur: T, dir: Int): T = list[(list.indexOf(cur).coerceAtLeast(0) + dir).mod(list.size)]
-
-        header("BACKGROUND")
-        option("Show", { settings.show.label }, { true }) { dir ->
-            changeSettings(settings.copy(show = next(ShowcaseSettings.Show.entries, settings.show, dir)))
-        }
-        option("List", { settings.list.label }, { true }) { dir ->
-            changeSettings(settings.copy(list = next(ShowcaseSettings.ListKind.entries, settings.list, dir)))
-        }
-        option("Genre", {
-            if (!settings.genreApplies) "By year" else settings.genre ?: "Any"
-        }, { settings.genreApplies }) { dir ->
-            changeSettings(settings.copy(genre = next(settings.genreOptions(), settings.genre, dir)))
-        }
-        option("Change every", { "${settings.intervalSec}s" }, { true }) { dir ->
-            changeSettings(settings.copy(intervalSec = next(ShowcaseSettings.INTERVALS, settings.intervalSec, dir)))
-        }
-        header("PLAYBACK")
-        option("Trailers", {
-            if (!settings.autoplayTrailers) "Manual" else if (settings.autoplaySound) "Autoplay with sound" else "Autoplay muted"
-        }, { true }) { dir ->
-            val cur = if (!settings.autoplayTrailers) 0 else if (settings.autoplaySound) 2 else 1
-            val n = (cur + (if (dir < 0) -1 else 1)).mod(3)
-            changeSettings(settings.copy(autoplayTrailers = n != 0, autoplaySound = n == 2))
-        }
-        option("When music plays", { if (settings.musicView) "Music view" else "Keep movies" }, { true }) { _ ->
-            changeSettings(settings.copy(musicView = !settings.musicView))
-        }
-
-        val scrim = FrameLayout(this).apply {
-            setBackgroundColor(0x80000000.toInt())
-            addView(box, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
-            ))
-        }
-        val popup = PopupWindow(scrim, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, true)
-        popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        popup.animationStyle = android.R.style.Animation_Dialog
-        popup.isClippingEnabled = false
-        popup.setOnDismissListener {
-            if (settingsPopup === popup) settingsPopup = null
-            if (!musicMode) infoBlock.fadeTo(1f, 250).start()
-            resetIdle()
-            updateRotation()
-        }
-        settingsPopup = popup
-        if (autoplayTrailer) stopTrailer()
-        // Keep the centred panel clear of the description underneath.
-        infoBlock.fadeTo(0.12f, 200).start()
-        popup.showAtLocation(root, Gravity.CENTER, 0, 0)
-        firstOption?.requestFocus()
+        settingsPanel.show(
+            onShow = { popup ->
+                settingsPopup = popup
+                if (autoplayTrailer) stopTrailer()
+                // Keep the centred panel clear of the description underneath.
+                infoBlock.fadeTo(0.12f, 200).start()
+            },
+            onDismiss = { popup ->
+                if (settingsPopup === popup) settingsPopup = null
+                if (!musicMode) infoBlock.fadeTo(1f, 250).start()
+                resetIdle()
+                updateRotation()
+            },
+        )
     }
 
     private fun changeSettings(new: ShowcaseSettings) {
@@ -1274,7 +1207,6 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (s.autoplayTrailers != old.autoplayTrailers || s.autoplaySound != old.autoplaySound) {
             if (autoplayTrailer) stopTrailer()
             if (s.autoplayTrailers) { autoplaySkipId = null; scheduleAutoplay() }
-            else if (autoplayTrailer) stopTrailer()
         }
         if (s.musicView != old.musicView) updateMusicMode()
     }
@@ -1290,6 +1222,9 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             npArtKey = null
             npArtBitmap = null
             npGlowBitmap = null
+            npBlurBitmap = null
+            npArtToken++
+            npArtJob?.cancel()
             updateMusicMode()
             updateNowPlayingWidget()
             updateGlow()
@@ -1322,7 +1257,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         npPlaying = info.playing
         if (npPlaying && !wasPlaying && autoplayTrailer) stopTrailer()
 
-        val key = "${info.title}|${info.artist}|${info.artUri}|${info.artBitmap?.generationId}"
+        val key = "${info.title}|${info.artist}|${info.artUri}|${info.artBitmap?.let(::artFingerprint)}"
         if (key != npArtKey) {
             npArtKey = key
             when {
@@ -1345,10 +1280,13 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     /** The small top-right widget: visible while something plays, hidden while the music view is shown. */
     private fun updateNowPlayingWidget() {
         val show = npInfo != null && !musicMode
-        if (show && !nowPlaying.isVisible) {
-            nowPlaying.visibility = View.VISIBLE
-            nowPlaying.alpha = 0f
-            nowPlaying.fadeTo(1f, 250).start()
+        if (show) {
+            if (!nowPlaying.isVisible) {
+                nowPlaying.visibility = View.VISIBLE
+                nowPlaying.alpha = 0f
+            }
+            // Also reverses a fade-out that was still running (pause then play within a moment).
+            if (nowPlaying.alpha < 1f) nowPlaying.fadeTo(1f, 250).start()
         } else if (!show && nowPlaying.isVisible && nowPlaying.alpha > 0f) {
             nowPlaying.fadeTo(0f, 250).withEndAction {
                 if (npInfo == null || musicMode) nowPlaying.visibility = View.GONE
@@ -1363,12 +1301,27 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             else -> { npArt.setImageDrawable(null); mvCover.setImageDrawable(null) }
         }
         npArtBitmap = bitmap
-        npGlowBitmap = bitmap?.let { runCatching { Visuals.cornerGlow(it) }.getOrNull() }
-        glow.setImageBitmap(npGlowBitmap)
-        if (musicMode) {
-            bitmap?.let { b -> runCatching { Visuals.blur(b) }.getOrNull()?.let(musicBg::setImageBitmap) }
+        val token = ++npArtToken
+        npArtJob?.cancel()
+        npBlurBitmap = null
+        if (bitmap == null) {
+            npGlowBitmap = null
+            glow.setImageBitmap(null)
+            updateGlow()
+            return
         }
-        updateGlow()
+        // Glow and music-view blur are made off the UI thread; a result for older art is dropped.
+        npArtJob = scope.launch {
+            val (glowBmp, blurBmp) = withContext(Dispatchers.Default) {
+                runCatching { Visuals.cornerGlow(bitmap) }.getOrNull() to runCatching { Visuals.blur(bitmap) }.getOrNull()
+            }
+            if (token != npArtToken) return@launch
+            npGlowBitmap = glowBmp
+            npBlurBitmap = blurBmp
+            glow.setImageBitmap(glowBmp)
+            if (musicMode) blurBmp?.let(musicBg::setImageBitmap)
+            updateGlow()
+        }
     }
 
     private fun updateGlow() {

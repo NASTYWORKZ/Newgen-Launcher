@@ -75,7 +75,7 @@ object Visuals {
         return if (weight == 0.0) 1f else (sum / weight).toFloat()
     }
 
-    data class Logo(val bitmap: Bitmap, val pad: Int, val tinted: Boolean)
+    data class Logo(val bitmap: Bitmap, val pad: Int)
 
     /**
      * Logo with a soft drop shadow baked in (transparent [Logo.pad] margin around it). Very dark logos are
@@ -97,7 +97,7 @@ object Visuals {
         }
         c.drawBitmap(s, pad.toFloat(), pad.toFloat(), logoPaint)
         alpha.recycle()
-        return Logo(out, pad, tint)
+        return Logo(out, pad)
     }
 
     // Measured on real metahub logos: The Odyssey (navy) 0.41, MobLand (red) 0.92, most others 0.8-1.0.

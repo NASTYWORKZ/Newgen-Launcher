@@ -81,6 +81,8 @@ class AppCardAdapter(
             val pad = 18 * d
             val clp = card.layoutParams as FrameLayout.LayoutParams
             glow = GlowView(v.context, pad, 9 * d).apply { alpha = 0f }
+            // An endless animator keeps ticking behind other apps unless it is paused.
+            glow.onShownChanged = { shown -> breathe?.let { if (shown) it.resume() else it.pause() } }
             (v as ViewGroup).addView(glow, 0, FrameLayout.LayoutParams(
                 clp.width + (2 * pad).toInt(), clp.height + (2 * pad).toInt(),
                 android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL,
@@ -170,6 +172,7 @@ class AppCardAdapter(
                 interpolator = android.view.animation.AccelerateDecelerateInterpolator()
                 addUpdateListener { glow.alpha = it.animatedValue as Float }
                 start()
+                if (!glow.isShown) pause()
             }
         }
 

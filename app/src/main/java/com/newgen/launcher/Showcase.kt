@@ -1,6 +1,7 @@
 package com.newgen.launcher
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -17,7 +18,6 @@ data class Title(
     val id: String,
     val type: String,
     val name: String,
-    val poster: String?,
     val background: String,
     val year: String,
     val rating: String,
@@ -39,7 +39,7 @@ data class Title(
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
-        put("id", id); put("type", type); put("name", name); put("poster", poster ?: "")
+        put("id", id); put("type", type); put("name", name)
         put("background", background); put("year", year); put("rating", rating)
         put("description", description); put("genres", JSONArray(genres)); put("trailer", trailer ?: "")
         put("logo", logo ?: ""); put("runtime", runtime)
@@ -50,13 +50,12 @@ data class Title(
             id = o.getString("id"),
             type = o.optString("type"),
             name = o.optString("name"),
-            poster = o.optString("poster").ifBlank { null },
             background = o.getString("background"),
             year = o.optString("year"),
             rating = o.optString("rating"),
             description = o.optString("description"),
             genres = o.optJSONArray("genres").strings(),
-            trailer = o.optString("trailer").ifBlank { null },
+            trailer = o.optString("trailer").takeIf(YT_ID::matches),
             logo = o.optString("logo").ifBlank { null },
             runtime = o.optString("runtime"),
         )
@@ -71,7 +70,6 @@ data class Title(
                 id = id,
                 type = o.optString("type").ifBlank { fallbackType },
                 name = name,
-                poster = o.optString("poster").ifBlank { null },
                 background = background,
                 year = o.optString("releaseInfo").ifBlank { o.optString("year") }.trim(),
                 rating = o.optString("imdbRating").trim(),
@@ -87,7 +85,7 @@ data class Title(
             o.optJSONArray("trailerStreams")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val yt = arr.optJSONObject(i)?.optString("ytId").orEmpty()
-                    if (yt.isNotBlank()) return yt
+                    if (YT_ID.matches(yt)) return yt
                 }
             }
             o.optJSONArray("trailers")?.let { arr ->
@@ -95,7 +93,7 @@ data class Title(
                 for (i in 0 until arr.length()) {
                     val t = arr.optJSONObject(i) ?: continue
                     val src = t.optString("source")
-                    if (src.isBlank()) continue
+                    if (!YT_ID.matches(src)) continue
                     if (t.optString("type").equals("Trailer", true)) return src
                     if (any == null) any = src
                 }
@@ -103,6 +101,9 @@ data class Title(
             }
             return null
         }
+
+        /** A YouTube video id. Anything else from the catalogue is dropped: the id is written into the player page. */
+        private val YT_ID = Regex("[A-Za-z0-9_-]{11}")
 
         private fun JSONArray?.strings(): List<String> {
             if (this == null) return emptyList()
@@ -123,12 +124,17 @@ class ShowcaseRepository(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    /** Fetches ~40 titles for the selection (movies and series interleaved when both) and caches them. */
+    /**
+     * Fetches ~40 titles for the selection (movies and series interleaved when both) and caches them.
+     * Throws when every catalogue request failed (offline); an empty list means nothing matched.
+     */
     suspend fun fetch(s: ShowcaseSettings): List<Title> = withContext(Dispatchers.IO) {
         coroutineScope {
             val types = s.show.types
             val per = if (types.size == 2) 20 else 40
-            val lists = types.map { type -> async { catalog(type, s).take(per) } }.awaitAll()
+            val results = types.map { type -> async { runCatching { catalog(type, s).take(per) } } }.awaitAll()
+            if (results.isNotEmpty() && results.all { it.isFailure }) throw results.first().exceptionOrNull()!!
+            val lists = results.mapNotNull { it.getOrNull() }
             val merged = ArrayList<Title>()
             for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) {
                 lists.forEach { l -> l.getOrNull(i)?.let(merged::add) }
@@ -158,26 +164,42 @@ class ShowcaseRepository(context: Context) {
                 else "$BASE/catalog/$type/$id/genre=${java.net.URLEncoder.encode(g, "UTF-8").replace("+", "%20")}.json")
             }
         }
+        var error: Throwable? = null
+        var anyOk = false
         for (url in urls) {
             val list = runCatching {
                 val metas = JSONObject(get(url)).getJSONArray("metas")
                 (0 until metas.length()).mapNotNull { Title.fromCinemeta(metas.getJSONObject(it), type) }
-            }.getOrDefault(emptyList())
+            }.onFailure { Log.w("NewGen", "Catalogue fetch failed: $url", it); error = it }
+                .onSuccess { anyOk = true }.getOrDefault(emptyList())
             if (list.size >= 5) return list
         }
+        // Every request failed: let the caller tell "offline" from "nothing found".
+        if (!anyOk) error?.let { throw it }
         return emptyList()
     }
 
     /** Curated all-time greats (IMDb ids, checked against Cinemeta); a fresh random pick each fetch. */
     private fun allTime(type: String, genre: String?): List<Title> {
         val ids = (if (type == "movie") ALLTIME_MOVIES else ALLTIME_SERIES).trim().split(" ").shuffled()
-        val wanted = if (genre == null) ids.take(40) else ids
-        return wanted.parallelStream().map { id ->
-            runCatching {
-                JSONObject(get("$BASE/meta/$type/$id.json")).optJSONObject("meta")?.let { Title.fromCinemeta(it, type) }
-            }.getOrNull()
-        }.collect(java.util.stream.Collectors.toList()).filterNotNull()
-            .filter { genre == null || it.genres.any { g -> g.equals(genre, ignoreCase = true) } }
+        val out = ArrayList<Title>()
+        var error: Throwable? = null
+        var anyOk = false
+        // One request per title, so fetch in batches and stop at 40: with a genre only some titles match.
+        for (batch in ids.chunked(20)) {
+            val results = batch.parallelStream().map { id ->
+                runCatching {
+                    JSONObject(get("$BASE/meta/$type/$id.json")).optJSONObject("meta")?.let { Title.fromCinemeta(it, type) }
+                }.onFailure { Log.w("NewGen", "Title fetch failed: $id", it) }
+            }.collect(java.util.stream.Collectors.toList())
+            for (r in results) if (r.isSuccess) anyOk = true else error = r.exceptionOrNull()
+            out += results.mapNotNull { it.getOrNull() }
+                .filter { genre == null || it.genres.any { g -> g.equals(genre, ignoreCase = true) } }
+            if (out.size >= 40) break
+        }
+        // Every title failed: let the caller tell "offline" from "nothing found". Partial failures keep what worked.
+        if (!anyOk) error?.let { throw it }
+        return out
     }
 
     private val ALLTIME_MOVIES = "tt0047478 tt0050083 tt0060196 tt0062622 tt0066921 tt0068646 tt0070735 tt0071562 tt0073486 tt0075314 tt0076759 tt0078748 tt0078788 tt0080684 tt0081505 tt0082971 tt0086190 tt0086250 tt0086879 tt0088763 tt0090605 tt0093058 tt0095327 tt0099685 tt0102926 tt0103064 tt0105236 tt0108052 tt0109830 tt0110357 tt0110413 tt0110912 tt0111161 tt0112573 tt0114369 tt0114709 tt0114814 tt0118799 tt0119217 tt0119698 tt0120689 tt0120737 tt0120815 tt0133093 tt0137523 tt0167260 tt0167261 tt0169547 tt0172495 tt0208092 tt0209144 tt0211915 tt0245429 tt0253474 tt0264464 tt0317248 tt0338013 tt0361748 tt0372784 tt0405094 tt0407887 tt0434409 tt0468569 tt0482571 tt0816692 tt0910970 tt0993846 tt1130884 tt1345836 tt1375666 tt1392190 tt15239678 tt15398776 tt1853728 tt2582802 tt4154756 tt4154796 tt4633694 tt6751668 tt7286456"

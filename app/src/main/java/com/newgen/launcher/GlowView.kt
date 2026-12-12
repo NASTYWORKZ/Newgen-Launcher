@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.view.View
+import java.util.concurrent.ConcurrentHashMap
 
 /** Soft coloured halo drawn behind a focused tile. [pad] is how far the halo reaches past the tile. */
 class GlowView(context: Context, private val pad: Float, private val radius: Float) : View(context) {
@@ -29,18 +30,31 @@ class GlowView(context: Context, private val pad: Float, private val radius: Flo
         paint.setShadowLayer(pad * 0.85f, 0f, 0f, color)
     }
 
+    /** Told when the halo can or can no longer be seen, including when another app covers the launcher. */
+    var onShownChanged: ((Boolean) -> Unit)? = null
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        onShownChanged?.invoke(isVisible)
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawRoundRect(pad, pad, width - pad, height - pad, radius, radius, paint)
     }
 
     companion object {
-        private val cache = HashMap<String, Int>()
+        private val cache = ConcurrentHashMap<String, Int>()
         const val NEUTRAL = 0xFFC9D4FF.toInt()
 
         /** The tile's predominant colour, brightened enough to glow; a soft neutral for grey artwork. */
         fun dominantColor(key: String, drawable: Drawable?): Int {
             if (drawable == null) return NEUTRAL
             return cache.getOrPut(key) { runCatching { compute(drawable) }.getOrDefault(NEUTRAL) }
+        }
+
+        /** Caches the colour for a newly loaded app, so binding it does not draw on the UI thread. */
+        fun precompute(key: String, drawable: Drawable?) {
+            cache[key] = if (drawable == null) NEUTRAL else runCatching { compute(drawable) }.getOrDefault(NEUTRAL)
         }
 
         private fun compute(d: Drawable): Int {

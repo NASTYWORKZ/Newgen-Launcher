@@ -29,6 +29,21 @@ data class NowPlayingInfo(
 )
 
 /**
+ * Cheap content key for album art: size plus a 5x5 grid of sampled pixels. Each metadata read
+ * unparcels a new Bitmap (new generationId), so identity can't tell whether the art changed.
+ */
+fun artFingerprint(b: Bitmap): String {
+    val sb = StringBuilder().append(b.width).append('x').append(b.height)
+    if (b.width <= 0 || b.height <= 0) return sb.toString()
+    runCatching { // getPixel is not allowed on hardware bitmaps: size alone then
+        for (j in 0 until 5) for (i in 0 until 5) {
+            sb.append(':').append(Integer.toHexString(b.getPixel((b.width - 1) * (2 * i + 1) / 10, (b.height - 1) * (2 * j + 1) / 10)))
+        }
+    }
+    return sb.toString()
+}
+
+/**
  * Watches active media sessions and reports what is playing. Silently does nothing if
  * notification-listener access has not been granted.
  */
