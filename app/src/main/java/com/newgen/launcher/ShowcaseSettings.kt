@@ -14,9 +14,17 @@ data class ShowcaseSettings(
     val autoplayTrailers: Boolean = false,
     /** Autoplayed trailers play with sound instead of muted. */
     val autoplaySound: Boolean = false,
+    val idleSec: Int = 30,
+    val motion: Motion = Motion.NORMAL,
+    val network: Boolean = false,
 ) {
     /** Only these fields decide which catalogue is fetched. */
     fun catalogKey() = Triple(show, list, effectiveGenre)
+
+    enum class Motion(val label: String, private val factor: Double) {
+        FAST("Fast", 0.5), NORMAL("Normal", 1.0), SLOW("Slow", 1.5);
+        fun duration(ms: Long) = (ms * factor).toLong()
+    }
 
     enum class Show(val label: String, val types: List<String>) {
         ALL("Movies & TV", listOf("movie", "series")),
@@ -50,11 +58,15 @@ data class ShowcaseSettings(
             .putBoolean("musicView", musicView)
             .putBoolean("autoplayTrailers", autoplayTrailers)
             .putBoolean("autoplaySound", autoplaySound)
+            .putInt("idleSec", idleSec)
+            .putString("motion", motion.name)
+            .putBoolean("network", network)
             .apply()
     }
 
     companion object {
         private const val PREFS = "showcase"
+        val IDLE_TIMES = listOf(0, 15, 30, 60, 120, 300, 600)
         val INTERVALS = listOf(10, 15, 30, 60)
 
         // Genre options listed in the Cinemeta manifest (top / imdbRating catalogs).
@@ -75,6 +87,9 @@ data class ShowcaseSettings(
                 musicView = p.getBoolean("musicView", true),
                 autoplayTrailers = p.getBoolean("autoplayTrailers", false),
                 autoplaySound = p.getBoolean("autoplaySound", false),
+                idleSec = p.getInt("idleSec", 30).takeIf { it in IDLE_TIMES } ?: 30,
+                motion = Motion.entries.find { it.name == p.getString("motion", null) } ?: Motion.NORMAL,
+                network = p.getBoolean("network", false),
             )
             return s.sanitized()
         }

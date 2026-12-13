@@ -1,6 +1,16 @@
 package com.newgen.launcher
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
+import android.util.AtomicFile
+import androidx.core.graphics.drawable.toBitmap
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.size.Scale
+import java.io.File
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
@@ -30,6 +40,56 @@ class AppRepository(private val context: Context) {
 
     private class CachedEntry(val updated: Long?, val activity: String, val entry: AppEntry)
 
+    fun hidden(): Set<String> = prefs.getStringSet("hidden", emptySet()).orEmpty().toSet()
+
+    fun saveHidden(packages: Set<String>) {
+        prefs.edit().putStringSet("hidden", packages).apply()
+    }
+
+    private fun artwork(pkg: String) = File(context.filesDir, "tile-$pkg.dat")
+
+    fun hasArtwork(pkg: String) = artwork(pkg).exists()
+
+    @Synchronized
+    fun resetArtwork(pkg: String) {
+        AtomicFile(artwork(pkg)).delete()
+        entryCache.remove(pkg)
+    }
+
+    /** Store a small private copy. A picker grant need not survive a reboot or a file move. */
+    suspend fun importArtwork(pkg: String, uri: Uri, icon: Boolean) {
+        require(uri.scheme == "content")
+        val request = ImageRequest.Builder(context).data(uri).allowHardware(false)
+            .size(if (icon) 128 else 384, if (icon) 128 else 216)
+            .scale(Scale.FIT).build()
+        val drawable = (context.imageLoader.execute(request) as coil.request.SuccessResult).drawable
+        val bitmap = drawable.toBitmap()
+        val file = AtomicFile(artwork(pkg))
+        synchronized(this) {
+            val out = file.startWrite()
+            try {
+                out.write(if (icon) 1 else 0)
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+                file.finishWrite(out)
+                entryCache.remove(pkg)
+            } catch (e: Exception) {
+                file.failWrite(out)
+                throw e
+            }
+        }
+    }
+
+    private fun customEntry(pkg: String, label: String): AppEntry? {
+        if (!hasArtwork(pkg)) return null
+        return runCatching {
+            AtomicFile(artwork(pkg)).openRead().use { input ->
+                val icon = input.read() == 1
+                val art = BitmapDrawable(context.resources, requireNotNull(BitmapFactory.decodeStream(input)))
+                if (icon) AppEntry(pkg, label, null, art) else AppEntry(pkg, label, art, null)
+            }
+        }.getOrNull()
+    }
+
     /** All launchable apps (leanback + regular launcher), deduped by package, sorted by label. */
     @Synchronized
     fun loadApps(): List<AppEntry> {
@@ -48,13 +108,12 @@ class AppRepository(private val context: Context) {
             if (cached != null && updated != null && cached.updated == updated && cached.activity == ai.name) {
                 cached.entry
             } else {
-                val banner = runCatching { ai.loadBanner(pm) ?: ai.applicationInfo.loadBanner(pm) }.getOrNull()
-                val entry = AppEntry(
-                    packageName = ai.packageName,
-                    label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { ai.packageName },
-                    banner = banner,
-                    icon = if (banner == null) runCatching { ri.loadIcon(pm) }.getOrNull() else null,
-                )
+                val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { ai.packageName }
+                val entry = customEntry(ai.packageName, label) ?: run {
+                    val banner = runCatching { ai.loadBanner(pm) ?: ai.applicationInfo.loadBanner(pm) }.getOrNull()
+                    AppEntry(ai.packageName, label, banner,
+                        if (banner == null) runCatching { ri.loadIcon(pm) }.getOrNull() else null)
+                }
                 GlowView.precompute(entry.packageName, entry.banner ?: entry.icon)
                 entryCache[ai.packageName] = CachedEntry(updated, ai.name, entry)
                 entry
@@ -66,7 +125,7 @@ class AppRepository(private val context: Context) {
 
     private fun query(category: String): List<ResolveInfo> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(category)
-        return runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+        return pm.queryIntentActivities(intent, 0)
     }
 
     fun launchIntent(pkg: String): Intent? =
@@ -82,14 +141,13 @@ class AppRepository(private val context: Context) {
             val initial = DEFAULT_FAVOURITES.filter { isInstalled(it) }
                 .distinctBy { if (it.startsWith("com.google.android.youtube")) "yt" else it }
             saveFavourites(initial)
-            prefs.edit().putBoolean(KEY_INIT, true).apply()
         }
         return prefs.getString(KEY_FAVS, "").orEmpty()
             .split(',').filter { it.isNotBlank() }.toMutableList()
     }
 
     fun saveFavourites(list: List<String>) {
-        prefs.edit().putString(KEY_FAVS, list.joinToString(",")).apply()
+        prefs.edit().putString(KEY_FAVS, list.joinToString(",")).putBoolean(KEY_INIT, true).apply()
     }
 
     companion object {
@@ -105,4 +163,15 @@ class AppRepository(private val context: Context) {
             "com.google.android.youtube",
         )
     }
+}
+
+/** Reorder the visible packages without disturbing favourites missing from a partial scan. */
+internal fun reorderedFavourites(saved: List<String>, visible: List<String>, from: Int, to: Int): List<String>? {
+    if (from !in visible.indices || to !in visible.indices) return null
+    val moved = visible.toMutableList()
+    moved.add(to, moved.removeAt(from))
+    val shown = visible.toSet()
+    if (saved.filter { it in shown } != visible) return null
+    val next = moved.iterator()
+    return saved.map { if (it in shown) next.next() else it }
 }

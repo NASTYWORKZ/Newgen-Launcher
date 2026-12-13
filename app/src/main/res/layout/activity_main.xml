@@ -118,6 +118,16 @@
                 android:shadowRadius="8"
                 android:textColor="#99FFFFFF"
                 android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/networkStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:fontFeatureSettings="tnum"
+                android:textColor="#CCFFFFFF"
+                android:textSize="11sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <LinearLayout

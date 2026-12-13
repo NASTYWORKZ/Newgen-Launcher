@@ -1,17 +1,34 @@
 package com.newgen.launcher
 
 import android.content.Context
-import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.TimeUnit
+import java.util.logging.Level
+import java.util.logging.Logger
+import kotlin.coroutines.resumeWithException
 
 /** One title from the Cinemeta catalogue. */
 data class Title(
@@ -112,51 +129,122 @@ data class Title(
     }
 }
 
-class ShowcaseRepository(context: Context) {
-    private val dir = context.filesDir
+class ShowcaseRepository internal constructor(
+    private val dir: File,
+    private val request: suspend (String) -> String = { url -> getCinemeta(url) },
+    private val trailerBudgetMs: Long = 5_000,
+) {
+    constructor(context: Context) : this(context.filesDir)
+
+    private val latestFetchByCache = mutableMapOf<File, Any>()
 
     private fun cacheFile(s: ShowcaseSettings) = File(dir, "showcase_${s.cacheKey()}.json")
 
     suspend fun loadCache(s: ShowcaseSettings): List<Title> = withContext(Dispatchers.IO) {
-        runCatching {
-            val arr = JSONArray(cacheFile(s).readText())
-            (0 until arr.length()).map { Title.fromCache(arr.getJSONObject(it)) }
-        }.getOrDefault(emptyList())
+        readCache(cacheFile(s))
     }
 
     /**
-     * Fetches ~40 titles for the selection (movies and series interleaved when both) and caches them.
+     * Delivers non-empty catalogue results on the caller's context before looking up missing trailers.
+     * Returns and caches the result with any trailers found within the enrichment budget.
      * Throws when every catalogue request failed (offline); an empty list means nothing matched.
      */
-    suspend fun fetch(s: ShowcaseSettings): List<Title> = withContext(Dispatchers.IO) {
-        coroutineScope {
-            val types = s.show.types
-            val per = if (types.size == 2) 20 else 40
-            val results = types.map { type -> async { runCatching { catalog(type, s).take(per) } } }.awaitAll()
-            if (results.isNotEmpty() && results.all { it.isFailure }) throw results.first().exceptionOrNull()!!
-            val lists = results.mapNotNull { it.getOrNull() }
-            val merged = ArrayList<Title>()
-            for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) {
-                lists.forEach { l -> l.getOrNull(i)?.let(merged::add) }
+    suspend fun fetch(s: ShowcaseSettings, onInitial: suspend (List<Title>) -> Unit = {}): List<Title> {
+        currentCoroutineContext().ensureActive()
+        val cache = cacheFile(s)
+        val token = Any()
+        synchronized(latestFetchByCache) { latestFetchByCache[cache] = token }
+        try {
+            val initial = withContext(Dispatchers.IO) {
+                val titles = fetchInitial(s)
+                if (titles.none { it.trailer == null }) return@withContext titles
+                val cached = readCache(cache).associateBy { it.type to it.id }
+                titles.map { title ->
+                    val trailer = cached[title.type to title.id]?.trailer
+                    if (title.trailer == null && trailer != null) title.copy(trailer = trailer) else title
+                }
             }
-            val filled = merged.distinctBy { it.id }.map { t ->
-                async { if (t.trailer != null) t else runCatching { withMetaTrailer(t) }.getOrDefault(t) }
-            }.awaitAll()
-            if (filled.isNotEmpty()) {
-                runCatching { cacheFile(s).writeText(JSONArray(filled.map { it.toJson() }).toString()) }
+            if (initial.isEmpty()) return initial
+            onInitial(initial)
+            return withContext(Dispatchers.IO) {
+                // All-time titles already came from the full metadata endpoint.
+                val filled = if (s.list == ShowcaseSettings.ListKind.ALLTIME) initial else enrich(initial)
+                writeCache(cache, token, filled)
+                filled
             }
-            filled
+        } finally {
+            synchronized(latestFetchByCache) {
+                if (latestFetchByCache[cache] === token) latestFetchByCache.remove(cache)
+            }
         }
     }
 
-    private fun catalog(type: String, s: ShowcaseSettings): List<Title> {
+    private fun readCache(cache: File): List<Title> = runCatching {
+        val arr = JSONArray(cache.readText())
+        (0 until arr.length()).map { Title.fromCache(arr.getJSONObject(it)) }
+    }.getOrDefault(emptyList())
+
+    private suspend fun writeCache(cache: File, token: Any, titles: List<Title>) {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        try {
+            val temp = File.createTempFile(cache.name, ".tmp", dir)
+            try {
+                temp.writeText(JSONArray(titles.map { it.toJson() }).toString())
+                synchronized(latestFetchByCache) {
+                    context.ensureActive()
+                    if (latestFetchByCache[cache] === token) {
+                        Files.move(temp.toPath(), cache.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    }
+                }
+            } finally {
+                temp.delete()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A cache I/O failure should not discard a successful fetch.
+            context.ensureActive()
+        }
+    }
+
+    private suspend fun fetchInitial(s: ShowcaseSettings): List<Title> = coroutineScope {
+        val types = s.show.types
+        val per = if (types.size == 2) 20 else 40
+        val results = types.map { type -> async { attempt { catalog(type, s, per).take(per) } } }.awaitAll()
+        if (results.all { it.isFailure }) throw results.first().exceptionOrNull()!!
+        val lists = results.mapNotNull { it.getOrNull() }
+        val merged = ArrayList<Title>()
+        for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) {
+            lists.forEach { list -> list.getOrNull(i)?.let(merged::add) }
+        }
+        merged.distinctBy { it.id }
+    }
+
+    private suspend fun enrich(titles: List<Title>): List<Title> {
+        val missing = titles.indices.filter { titles[it].trailer == null }
+        if (missing.isEmpty()) return titles
+        val filled = titles.toTypedArray()
+        val permits = Semaphore(6)
+        withTimeoutOrNull(trailerBudgetMs) {
+            for (index in missing) launch {
+                permits.withPermit {
+                    val title = titles[index]
+                    filled[index] = attempt { withMetaTrailer(title) }.getOrDefault(title)
+                }
+            }
+        }
+        return filled.toList()
+    }
+
+    private suspend fun catalog(type: String, s: ShowcaseSettings, limit: Int): List<Title> {
         val urls = when (s.list) {
             // "New" = the year catalog; its required genre extra is the year. Fall back to last year early in January.
             ShowcaseSettings.ListKind.NEW -> {
                 val y = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
                 listOf("$BASE/catalog/$type/year/genre=$y.json", "$BASE/catalog/$type/year/genre=${y - 1}.json")
             }
-            ShowcaseSettings.ListKind.ALLTIME -> return allTime(type, s.genre)
+            ShowcaseSettings.ListKind.ALLTIME -> return allTime(type, s.genre, limit)
             else -> {
                 val id = s.list.catalogId
                 val g = s.genre
@@ -167,12 +255,14 @@ class ShowcaseRepository(context: Context) {
         var error: Throwable? = null
         var anyOk = false
         for (url in urls) {
-            val list = runCatching {
-                val metas = JSONObject(get(url)).getJSONArray("metas")
+            val result = attempt("Catalogue fetch failed: $url") {
+                val metas = JSONObject(request(url)).getJSONArray("metas")
                 (0 until metas.length()).mapNotNull { Title.fromCinemeta(metas.getJSONObject(it), type) }
-            }.onFailure { Log.w("NewGen", "Catalogue fetch failed: $url", it); error = it }
-                .onSuccess { anyOk = true }.getOrDefault(emptyList())
-            if (list.size >= 5) return list
+            }
+            result.exceptionOrNull()?.let { error = it }
+            val titles = result.getOrNull() ?: continue
+            anyOk = true
+            if (titles.isNotEmpty()) return titles
         }
         // Every request failed: let the caller tell "offline" from "nothing found".
         if (!anyOk) error?.let { throw it }
@@ -180,22 +270,23 @@ class ShowcaseRepository(context: Context) {
     }
 
     /** Curated all-time greats (IMDb ids, checked against Cinemeta); a fresh random pick each fetch. */
-    private fun allTime(type: String, genre: String?): List<Title> {
+    private suspend fun allTime(type: String, genre: String?, limit: Int): List<Title> {
         val ids = (if (type == "movie") ALLTIME_MOVIES else ALLTIME_SERIES).trim().split(" ").shuffled()
         val out = ArrayList<Title>()
         var error: Throwable? = null
         var anyOk = false
-        // One request per title, so fetch in batches and stop at 40: with a genre only some titles match.
+        // With a genre, only some titles will match. Stop once the selection has enough titles.
         for (batch in ids.chunked(20)) {
-            val results = batch.parallelStream().map { id ->
-                runCatching {
-                    JSONObject(get("$BASE/meta/$type/$id.json")).optJSONObject("meta")?.let { Title.fromCinemeta(it, type) }
-                }.onFailure { Log.w("NewGen", "Title fetch failed: $id", it) }
-            }.collect(java.util.stream.Collectors.toList())
+            currentCoroutineContext().ensureActive()
+            val results = coroutineScope {
+                batch.map { id ->
+                    async { attempt("Title fetch failed: $id") { metadata(type, id)?.let { Title.fromCinemeta(it, type) } } }
+                }.awaitAll()
+            }
             for (r in results) if (r.isSuccess) anyOk = true else error = r.exceptionOrNull()
             out += results.mapNotNull { it.getOrNull() }
                 .filter { genre == null || it.genres.any { g -> g.equals(genre, ignoreCase = true) } }
-            if (out.size >= 40) break
+            if (out.size >= limit) break
         }
         // Every title failed: let the caller tell "offline" from "nothing found". Partial failures keep what worked.
         if (!anyOk) error?.let { throw it }
@@ -205,36 +296,53 @@ class ShowcaseRepository(context: Context) {
     private val ALLTIME_MOVIES = "tt0047478 tt0050083 tt0060196 tt0062622 tt0066921 tt0068646 tt0070735 tt0071562 tt0073486 tt0075314 tt0076759 tt0078748 tt0078788 tt0080684 tt0081505 tt0082971 tt0086190 tt0086250 tt0086879 tt0088763 tt0090605 tt0093058 tt0095327 tt0099685 tt0102926 tt0103064 tt0105236 tt0108052 tt0109830 tt0110357 tt0110413 tt0110912 tt0111161 tt0112573 tt0114369 tt0114709 tt0114814 tt0118799 tt0119217 tt0119698 tt0120689 tt0120737 tt0120815 tt0133093 tt0137523 tt0167260 tt0167261 tt0169547 tt0172495 tt0208092 tt0209144 tt0211915 tt0245429 tt0253474 tt0264464 tt0317248 tt0338013 tt0361748 tt0372784 tt0405094 tt0407887 tt0434409 tt0468569 tt0482571 tt0816692 tt0910970 tt0993846 tt1130884 tt1345836 tt1375666 tt1392190 tt15239678 tt15398776 tt1853728 tt2582802 tt4154756 tt4154796 tt4633694 tt6751668 tt7286456"
     private val ALLTIME_SERIES = "tt0081846 tt0096697 tt0098904 tt0098936 tt0106179 tt0108778 tt0118421 tt0121955 tt0141842 tt0185906 tt0303461 tt0306414 tt0348914 tt0367279 tt0374463 tt0386676 tt0407362 tt0411008 tt0412142 tt0417299 tt0460649 tt0472954 tt0475784 tt0773262 tt0795176 tt0804503 tt0877057 tt0903747 tt0944947 tt10048342 tt11126994 tt11280740 tt1190634 tt1266020 tt1355642 tt1439629 tt1474684 tt1475582 tt1520211 tt1586680 tt1632701 tt1856010 tt1870479 tt2085059 tt2306299 tt2356777 tt2395695 tt2401256 tt2442560 tt2560140 tt2707408 tt2802850 tt2861424 tt3032476 tt3581920 tt4574334 tt4786824 tt5071412 tt5290382 tt5491994 tt5753856 tt7366338 tt7660850 tt8111088 tt8420184 tt9253284"
 
-    private fun withMetaTrailer(t: Title): Title {
-        val meta = JSONObject(get("$BASE/meta/${t.type}/${t.id}.json")).optJSONObject("meta") ?: return t
+    private suspend fun metadata(type: String, id: String): JSONObject? =
+        JSONObject(request("$BASE/meta/$type/$id.json")).optJSONObject("meta")
+
+    private suspend fun withMetaTrailer(t: Title): Title {
+        val meta = metadata(t.type, t.id) ?: return t
         return t.copy(trailer = Title.trailerOf(meta))
     }
 
-    private fun get(url: String): String {
-        var target = URL(url)
-        repeat(5) {
-            val c = target.openConnection() as HttpURLConnection
-            c.connectTimeout = 10_000
-            c.readTimeout = 15_000
-            c.instanceFollowRedirects = false
-            c.setRequestProperty("Accept", "application/json")
-            try {
-                val code = c.responseCode
-                if (code in 300..399) {
-                    val loc = c.getHeaderField("Location") ?: error("redirect without location")
-                    target = URL(target, loc)
-                    return@repeat
-                }
-                if (code != 200) error("HTTP $code for $target")
-                return c.inputStream.bufferedReader().use { it.readText() }
-            } finally {
-                c.disconnect()
-            }
+    private suspend fun <T> attempt(message: String? = null, block: suspend () -> T): Result<T> {
+        currentCoroutineContext().ensureActive()
+        return try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (message != null) logger.log(Level.WARNING, message, e)
+            Result.failure(e)
         }
-        error("too many redirects")
     }
 
     companion object {
         private const val BASE = "https://v3-cinemeta.strem.io"
+        private val logger = Logger.getLogger("NewGen")
+        private val client by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private suspend fun getCinemeta(url: String): String = suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(Request.Builder().url(url).header("Accept", "application/json").build())
+            continuation.invokeOnCancellation { call.cancel() }
+            if (!continuation.isActive) return@suspendCancellableCoroutine
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resumeWith(runCatching {
+                        response.use {
+                            if (it.code != 200) throw IOException("HTTP ${it.code} for $url")
+                            it.body?.string() ?: throw IOException("Empty response for $url")
+                        }
+                    })
+                }
+            })
+        }
     }
 }

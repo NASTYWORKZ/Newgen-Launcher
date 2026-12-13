@@ -155,7 +155,14 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private var swallowKeyUp = -1
     private var menu: PopupWindow? = null
     private var settingsPopup: PopupWindow? = null
-    private val settingsPanel by lazy { SettingsPanel(this, scope, root, { settings }, ::changeSettings) }
+    private lateinit var files: LauncherFiles
+    private lateinit var networkStatus: NetworkStatus
+    private var hidden = emptySet<String>()
+    private var appLoadJob: Job? = null
+    private val settingsPanel by lazy {
+        SettingsPanel(this, scope, root, { settings }, ::changeSettings, ::settingsAction)
+    }
+    private fun motion(ms: Long) = settings.motion.duration(ms)
 
     // now playing state
     private var npInfo: NowPlayingInfo? = null
@@ -213,6 +220,21 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         trailer = TrailerPlayer(this, trailerContainer, this)
         nowPlayingController = NowPlayingController(this, ::renderNowPlaying)
         settings = ShowcaseSettings.load(this)
+        hidden = apps.hidden()
+        files = LauncherFiles(this, scope, apps,
+            snapshot = { LauncherBackup(settings, apps.favourites(), hidden) },
+            restore = { data ->
+                apps.saveFavourites(data.favourites)
+                apps.saveHidden(data.hidden)
+                hidden = data.hidden
+                favourites = data.favourites.toMutableList()
+                changeSettings(data.settings)
+                refreshRow()
+                reloadApps()
+            },
+            reload = ::reloadApps,
+        )
+        networkStatus = NetworkStatus(findViewById(R.id.networkStatus), scope)
 
         setupMotion()
         setupRow()
@@ -240,6 +262,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     override fun onStart() {
         super.onStart()
         started = true
+        networkStatus.show(settings.network)
         nowPlayingController.start()
         updateRotation()
         scheduleAutoplay()
@@ -259,6 +282,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     override fun onStop() {
         started = false
+        networkStatus.show(false)
         stopTrailer()
         handler.removeCallbacks(autoplayRunnable)
         nowPlayingController.stop()
@@ -286,6 +310,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         settingsPopup?.dismiss()
         if (drawerOpen) closeDrawer()
         if (manualTrailer) stopTrailer()
+        exitAmbient(animate = false)
         focusRow()
     }
 
@@ -383,6 +408,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun setupRow() {
         rowAdapter = AppCardAdapter(
+            motion = { settings.motion },
             drawerMode = false,
             onClick = { app, _ ->
                 when (app.packageName) {
@@ -402,6 +428,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun setupDrawer() {
         drawerAdapter = AppCardAdapter(
+            motion = { settings.motion },
             drawerMode = true,
             onClick = { app, _ -> launch(app.packageName) },
             onMenu = { app, pos, v -> showMenu(app, pos, v, inRow = false) },
@@ -430,7 +457,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     /** Small fade helper that resets ViewPropertyAnimator's sticky delay/interpolator. */
     private fun View.fadeTo(alpha: Float, duration: Long, delay: Long = 0): android.view.ViewPropertyAnimator =
-        animate().alpha(alpha).setDuration(duration).setStartDelay(delay).setInterpolator(easeOut)
+        animate().alpha(alpha).setDuration(motion(duration)).setStartDelay(motion(delay)).setInterpolator(easeOut)
 
     // endregion
 
@@ -449,7 +476,10 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     val playTrailer = manualTrailer
                     step(browse)
-                    if (playTrailer) startTrailer()
+                    if (playTrailer) {
+                        if (titles.getOrNull(index)?.trailer != null) startTrailer()
+                        else finishManualTrailer()
+                    }
                 }
                 return true
             }
@@ -526,7 +556,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         row.animate().cancel()
         row.alpha = 0f
         row.translationY = 24 * dp
-        row.animate().alpha(1f).translationY(0f).setDuration(ENTRANCE_MS).setStartDelay(60).setInterpolator(easeOut).start()
+        row.animate().alpha(1f).translationY(0f).setDuration(motion(ENTRANCE_MS)).setStartDelay(motion(60)).setInterpolator(easeOut).start()
         if (titles.isNotEmpty()) {
             infoBlock.alpha = 0f
             infoBlock.fadeTo(1f, ENTRANCE_MS).start()
@@ -535,7 +565,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun resetIdle() {
         handler.removeCallbacks(idleRunnable)
-        handler.postDelayed(idleRunnable, IDLE_MS)
+        if (started && settings.idleSec > 0) handler.postDelayed(idleRunnable, settings.idleSec * 1000L)
     }
 
     private fun tryEnterAmbient() {
@@ -549,7 +579,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         ambient = true
         ambientDesc = showDesc
         ambientByUser = byUser
-        row.animate().alpha(0f).translationY(24 * dp).setDuration(AMBIENT_MS).setStartDelay(0).setInterpolator(easeInOut).start()
+        row.animate().alpha(0f).translationY(24 * dp).setDuration(motion(AMBIENT_MS)).setStartDelay(0).setInterpolator(easeInOut).start()
         descView.fadeTo(if (showDesc) 1f else 0f, AMBIENT_MS).start()
         pills.fadeTo(0f, AMBIENT_MS).start()
         retargetAmbientInfo(AMBIENT_MOVE_MS)
@@ -564,7 +594,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         infoBlock.pivotY = anchor.bottom.toFloat()
         val target = (root.height - 48 * dp) - (infoBlock.top + anchor.bottom)
         infoBlock.animate().translationY(target).scaleX(AMBIENT_SCALE).scaleY(AMBIENT_SCALE)
-            .setDuration(duration).setStartDelay(0).setInterpolator(easeInOut).start()
+            .setDuration(motion(duration)).setStartDelay(0).setInterpolator(easeInOut).start()
     }
 
     private fun exitAmbient(animate: Boolean) {
@@ -574,11 +604,11 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         ambientByUser = false
         setMusicMode(false, animate)
         val d = if (animate) ENTRANCE_MS else 0L
-        row.animate().alpha(1f).translationY(0f).setDuration(d).setStartDelay(0).setInterpolator(easeOut).start()
+        row.animate().alpha(1f).translationY(0f).setDuration(motion(d)).setStartDelay(0).setInterpolator(easeOut).start()
         descView.fadeTo(1f, d).start()
         pills.fadeTo(1f, d).start()
         infoBlock.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-            .setDuration(d).setStartDelay(0).setInterpolator(easeOut).start()
+            .setDuration(motion(d)).setStartDelay(0).setInterpolator(easeOut).start()
         resetIdle()
         scheduleUiFade() // a clicked trailer drops back to the logo view after a while
     }
@@ -592,15 +622,15 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         musicMode = on
         val d = if (animate) 900L else 0L
         if (on) {
-            npBlurBitmap?.let(musicBg::setImageBitmap) // a blur still being made is set by setArt
+            musicBg.setImageBitmap(npBlurBitmap) // a blur still being made is set by setArt
             musicBg.setColorFilter(Color.argb(115, 0, 0, 0), PorterDuff.Mode.SRC_ATOP)
             musicBg.visibility = View.VISIBLE
             musicBg.fadeTo(1f, d).start()
             musicView.visibility = View.VISIBLE
             musicView.alpha = 0f
             musicView.translationY = 16 * dp
-            musicView.animate().alpha(1f).translationY(0f).setDuration(if (animate) 700L else 0L)
-                .setStartDelay(if (animate) 250L else 0L).setInterpolator(easeOut).start()
+            musicView.animate().alpha(1f).translationY(0f).setDuration(motion(if (animate) 700L else 0L))
+                .setStartDelay(motion(if (animate) 250L else 0L)).setInterpolator(easeOut).start()
             infoBlock.fadeTo(0f, if (animate) 400L else 0L).start()
         } else {
             musicBg.fadeTo(0f, d).withEndAction { if (!musicMode) musicBg.visibility = View.GONE }.start()
@@ -623,12 +653,23 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         loadJob = scope.launch {
             val cached = showcase.loadCache(sel)
             if (cached.isNotEmpty()) setTitles(cached, replace = userChange)
-            val result = runCatching { showcase.fetch(sel) }
+            var delivered = false
+            val result = runCatching {
+                showcase.fetch(sel) { initial ->
+                    withContext(Dispatchers.Main.immediate) {
+                        if (initial.isNotEmpty() && sel.catalogKey() == settings.catalogKey()) {
+                            setTitles(initial, replace = userChange && cached.isEmpty())
+                            delivered = true
+                        }
+                    }
+                }
+            }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             val fresh = result.getOrDefault(emptyList())
             if (sel.catalogKey() != settings.catalogKey()) return@launch
             when {
-                fresh.isNotEmpty() -> setTitles(fresh, replace = userChange && cached.isEmpty())
+                fresh.isNotEmpty() -> setTitles(fresh, replace = !delivered && userChange && cached.isEmpty())
+                delivered -> Unit
                 // Nothing for this selection: keep the previous list on screen.
                 cached.isEmpty() && userChange -> Toast.makeText(
                     this@MainActivity, if (result.isFailure) "No connection" else "Nothing found", Toast.LENGTH_SHORT,
@@ -657,7 +698,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 titles = list.toMutableList().apply { add(index, current) }
             }
             updateTrailerButton()
-            updateRotation()
+            if (current?.trailer == null && titles[index].trailer != null) scheduleAutoplay()
+            if (titles.size == 1) restartRotation() else updateRotation()
         }
     }
 
@@ -673,7 +715,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun rotationShouldRun(): Boolean {
         val pillsFocused = currentFocus === btnOpen || currentFocus === btnTrailer
-        return started && titles.size > 1 && !trailer.isActive && !pillsFocused && !drawerOpen
+        return started && titles.size > 1 && !trailer.isActive && !pillsFocused && !drawerOpen && settingsPopup == null
     }
 
     /**
@@ -734,7 +776,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             // Out: fade + drift 8dp down. In: staggered fade from 8dp above.
             parts.forEach { v ->
                 v.animate().cancel()
-                v.animate().alpha(0f).translationY(8 * dp).setDuration(OUT_MS).setStartDelay(0)
+                v.animate().alpha(0f).translationY(8 * dp).setDuration(motion(OUT_MS)).setStartDelay(0)
                     .setInterpolator(easeInOut).start()
             }
             handler.postDelayed({
@@ -744,11 +786,11 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 parts.forEachIndexed { i, v ->
                     v.translationY = -8 * dp
                     val target = if (ambient && !ambientDesc && (v === descView)) 0f else 1f
-                    v.animate().alpha(target).translationY(0f).setDuration(IN_MS).setStartDelay(i * STAGGER_MS)
+                    v.animate().alpha(target).translationY(0f).setDuration(motion(IN_MS)).setStartDelay(motion(i * STAGGER_MS))
                         .setInterpolator(easeOut).start()
                 }
                 if (ambient) infoBlock.post { retargetAmbientInfo(400) }
-            }, OUT_MS + 10)
+            }, motion(OUT_MS) + 10)
         }
         // Preload the next backdrop + logo so the crossfade is instant.
         titles.getOrNull((index + 1) % titles.size)?.let {
@@ -867,7 +909,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         }
 
         back.alpha = 0f
-        back.animate().alpha(1f).setDuration(BACKDROP_FADE_MS).setStartDelay(0).setInterpolator(easeInOut)
+        back.animate().alpha(1f).setDuration(motion(BACKDROP_FADE_MS)).setStartDelay(0).setInterpolator(easeInOut)
             .withEndAction {
                 front.alpha = 0f
                 frontKb.cancel()
@@ -949,13 +991,19 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     }
 
     override fun onTrailerEnded() {
-        if (trailer.auto) step(1) else stopTrailer()
+        if (trailer.auto) step(1) else finishManualTrailer()
+    }
+
+    private fun finishManualTrailer() {
+        stopTrailer()
+        if (ambient && !ambientByUser) exitAmbient(animate = true)
+        resetIdle()
     }
 
     override fun onTrailerError(code: Int) {
         val wasMuted = trailer.auto
         autoplaySkipId = titles.getOrNull(index)?.id
-        stopTrailer()
+        if (wasMuted) stopTrailer() else finishManualTrailer()
         if (!wasMuted) Toast.makeText(this, "Trailer unavailable", Toast.LENGTH_SHORT).show()
     }
 
@@ -980,20 +1028,17 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     // region apps
 
     private fun reloadApps() {
-        scope.launch {
-            val (list, favs) = withContext(Dispatchers.IO) {
-                val l = apps.loadApps()
-                val f = apps.favourites()
-                val installed = l.mapTo(HashSet()) { it.packageName }
-                // An empty list means the query failed, not that everything was uninstalled: keep the favourites.
-                val pruned = if (l.isEmpty()) f.toMutableList() else f.filter { it in installed }.toMutableList()
-                if (pruned.size != f.size) apps.saveFavourites(pruned)
-                l to pruned
+        appLoadJob?.cancel()
+        appLoadJob = scope.launch {
+            val list = withContext(Dispatchers.IO) {
+                runCatching { apps.loadApps() }.onFailure { Log.w(TAG, "App scan failed", it) }.getOrNull()
             }
-            allApps = list
-            favourites = favs
+            // Package scans are snapshots, not evidence that an app was uninstalled.
+            // Only explicit edits or a restore can change the saved list.
+            if (!list.isNullOrEmpty()) allApps = list
+            if (!initialFocusDone) favourites = withContext(Dispatchers.IO) { apps.favourites() }
             refreshRow()
-            if (drawerOpen) drawerAdapter.submit(allApps)
+            if (drawerOpen) refreshDrawer()
             if (!initialFocusDone) {
                 initialFocusDone = true
                 row.post { focusRow() }
@@ -1018,6 +1063,20 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         }
     }
 
+    private fun refreshDrawer() {
+        drawerAdapter.submit(allApps.filterNot { it.packageName in hidden })
+        if (drawerAdapter.itemCount == 0) {
+            closeDrawer()
+            toast("No visible apps · Manage hidden apps in Settings")
+        }
+    }
+
+    private fun setHidden(packages: Set<String>) {
+        hidden = packages.toSet()
+        apps.saveHidden(hidden)
+        if (drawerOpen) refreshDrawer()
+    }
+
     private fun openDrawer() {
         if (drawerOpen) return
         drawerOpen = true
@@ -1035,7 +1094,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 if (drawerOpen) drawerBg.setImageBitmap(bg)
             }
         }
-        drawerAdapter.submit(allApps)
+        refreshDrawer()
+        if (!drawerOpen) return
         grid.scrollToPosition(0)
         uiLayer.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         drawer.visibility = View.VISIBLE
@@ -1101,8 +1161,13 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         else item(R.string.add_fav) { addFavourite(pkg) }
         if (inRow) {
             if (pos > 0) item(R.string.move_left) { moveFavourite(pos, pos - 1) }
-            if (pos < favourites.size - 1) item(R.string.move_right) { moveFavourite(pos, pos + 1) }
+            if (pos < rowAdapter.itemCount - 3) item(R.string.move_right) { moveFavourite(pos, pos + 1) }
         }
+        if (pkg in hidden) item(R.string.show_app) { setHidden(hidden - pkg) }
+        else item(R.string.hide_app) { setHidden(hidden + pkg) }
+        item(R.string.choose_banner) { files.choose(pkg, asIcon = false) }
+        item(R.string.choose_icon) { files.choose(pkg, asIcon = true) }
+        if (apps.hasArtwork(pkg)) item(R.string.reset_art) { files.reset(pkg) }
         item(R.string.app_info) {
             startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null)))
         }
@@ -1127,6 +1192,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         val x = (loc[0] + card.width / 2 - w / 2).coerceIn(margin, maxOf(margin, root.width - w - margin))
         var y = loc[1] - h - gap
         if (y < margin) y = loc[1] + card.height + gap
+        y = y.coerceIn(margin, maxOf(margin, root.height - h - margin))
         menu = popup
         popup.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
         box.getChildAt(0)?.requestFocus()
@@ -1158,8 +1224,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     }
 
     private fun moveFavourite(from: Int, to: Int) {
-        if (from !in favourites.indices || to !in favourites.indices) return
-        favourites.add(to, favourites.removeAt(from))
+        val visible = rowAdapter.items.filterNot { it.isSpecial }.map { it.packageName }
+        favourites = reorderedFavourites(favourites, visible, from, to)?.toMutableList() ?: return
         apps.saveFavourites(favourites)
         rowAdapter.move(from, to)
         lastRowPosition = to
@@ -1180,6 +1246,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         settingsPanel.show(
             onShow = { popup ->
                 settingsPopup = popup
+                updateRotation()
                 if (autoplayTrailer) stopTrailer()
                 // Keep the centred panel clear of the description underneath.
                 infoBlock.fadeTo(0.12f, 200).start()
@@ -1193,12 +1260,50 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         )
     }
 
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private fun settingsAction(action: SettingsPanel.Action) {
+        settingsPopup?.dismiss()
+        when (action) {
+            SettingsPanel.Action.HIDDEN -> {
+                if (hidden.isEmpty()) {
+                    toast("No hidden apps · Hold OK on an app to hide it")
+                    return
+                }
+                val packages = hidden.sorted()
+                val labels = allApps.associate { it.packageName to it.label }
+                val names = packages.map { labels[it] ?: it }.toTypedArray()
+                val selected = mutableSetOf<String>()
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("Select apps to show again")
+                    .setMultiChoiceItems(names, BooleanArray(names.size)) { _, i, checked ->
+                        if (checked) selected.add(packages[i]) else selected.remove(packages[i])
+                    }
+                    .setPositiveButton("Show selected") { _, _ -> setHidden(hidden - selected) }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+            SettingsPanel.Action.EXPORT -> files.save()
+            SettingsPanel.Action.IMPORT -> files.load()
+            SettingsPanel.Action.RELEASES -> {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ReleaseCheck.PAGE)))
+                } catch (e: ActivityNotFoundException) {
+                    toast("Open ${ReleaseCheck.PAGE} in a browser")
+                }
+            }
+        }
+    }
+
     private fun changeSettings(new: ShowcaseSettings) {
         val s = new.sanitized()
         val old = settings
         settings = s
         s.save(this)
+        if (s.idleSec != old.idleSec) resetIdle()
+        if (s.network != old.network) networkStatus.show(started && s.network)
         if (s.catalogKey() != old.catalogKey()) {
+            loadJob?.cancel()
             // Debounce so cycling through genres doesn't fire a request per step.
             handler.removeCallbacks(applySettingsRunnable)
             handler.postDelayed(applySettingsRunnable, 600)
@@ -1220,11 +1325,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (info == null) {
             npPlaying = false
             npArtKey = null
-            npArtBitmap = null
-            npGlowBitmap = null
-            npBlurBitmap = null
-            npArtToken++
-            npArtJob?.cancel()
+            if (npArtBitmap != null || npArt.drawable != null) setArt(null)
             updateMusicMode()
             updateNowPlayingWidget()
             updateGlow()
@@ -1260,6 +1361,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         val key = "${info.title}|${info.artist}|${info.artUri}|${info.artBitmap?.let(::artFingerprint)}"
         if (key != npArtKey) {
             npArtKey = key
+            // A different track must not inherit stale art while its URI loads.
+            if (info.artBitmap == null) setArt(null)
             when {
                 info.artBitmap != null -> setArt(info.artBitmap)
                 info.artUri != null -> imageLoader.enqueue(
@@ -1269,7 +1372,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                             onError = { if (npArtKey == key) setArt(null) },
                         ).build()
                 )
-                else -> setArt(null)
+                else -> Unit
             }
         }
         updateMusicMode()
@@ -1304,6 +1407,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         val token = ++npArtToken
         npArtJob?.cancel()
         npBlurBitmap = null
+        musicBg.setImageDrawable(null)
         if (bitmap == null) {
             npGlowBitmap = null
             glow.setImageBitmap(null)
@@ -1319,7 +1423,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             npGlowBitmap = glowBmp
             npBlurBitmap = blurBmp
             glow.setImageBitmap(glowBmp)
-            if (musicMode) blurBmp?.let(musicBg::setImageBitmap)
+            if (musicMode) musicBg.setImageBitmap(blurBmp)
             updateGlow()
         }
     }
@@ -1349,7 +1453,6 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         private const val IN_MS = 320L
         private const val STAGGER_MS = 60L
         private const val ENTRANCE_MS = 350L
-        private const val IDLE_MS = 30_000L
         private const val AMBIENT_MS = 600L
         private const val AMBIENT_MOVE_MS = 900L
         private const val AMBIENT_SCALE = 0.8f

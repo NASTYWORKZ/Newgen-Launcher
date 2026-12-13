@@ -3,25 +3,33 @@ package com.newgen.launcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okio.Buffer
+import okio.BufferedSink
+import okio.BufferedSource
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
 
-/** Cloudflare speed test over HttpURLConnection: ping, then download, then upload. */
+/** Cloudflare speed test: ping, then download, then upload. */
 object SpeedTest {
     enum class Stage { PING, DOWN, UP }
     data class Result(val pingMs: Int, val downMbps: Double, val upMbps: Double)
 
     private const val BASE = "https://speed.cloudflare.com"
-    private const val TIMEOUT_MS = 5_000
+    private const val TIMEOUT_MS = 5_000L
     private const val PINGS = 5
     private const val WORKERS = 4
     private const val CHUNK = 64 * 1024
@@ -29,151 +37,198 @@ object SpeedTest {
     private const val UP_BYTES = 25_000_000
     private const val TICK_MS = 250L
     private const val WARMUP_NS = 1_000_000_000L
-    private const val DEADLINE_NS = 7_000_000_000L
+    private const val STALL_NS = 2_000_000_000L
+    private const val DURATION_NS = 7_000_000_000L
 
-    /** Call from the main thread. `report` is invoked on the caller's context with live Mbps (0.0 for PING). Throws IOException if nothing could be transferred. */
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(TIMEOUT_MS, MILLISECONDS)
+            .readTimeout(TIMEOUT_MS, MILLISECONDS)
+            .writeTimeout(TIMEOUT_MS, MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+    private val cleanup = CoroutineScope(Dispatchers.IO)
+    private val pingRequest = Request.Builder().url("$BASE/__down?bytes=0").build()
+    private val downRequest = Request.Builder().url("$BASE/__down?bytes=$DOWN_BYTES").build()
+    private val uploadType = "application/octet-stream".toMediaType()
+
+    /** Reports on the caller's context. Throws IOException when a stage fails. */
     suspend fun run(report: (Stage, Double) -> Unit): Result {
+        currentCoroutineContext().ensureActive()
         report(Stage.PING, 0.0)
         val pingMs = ping()
-        val down = transfer(Stage.DOWN, report) { counter, deadline, conns -> downloadWorker(counter, deadline, conns) }
-        val up = transfer(Stage.UP, report) { counter, deadline, conns -> uploadWorker(counter, deadline, conns) }
+        val down = transfer(Stage.DOWN, report, ::download)
+        val up = transfer(Stage.UP, report, ::upload)
         return Result(pingMs, down, up)
     }
 
-    /** Five sequential GETs; the first (carries the TLS handshake) is dropped and the fastest of the rest wins. */
-    private suspend fun ping(): Int = withContext(Dispatchers.IO) {
+    /** Drop the first successful ping when possible to exclude the TLS handshake. */
+    private suspend fun ping(): Int {
         val times = mutableListOf<Long>()
         repeat(PINGS) {
-            ensureActive()
-            val t0 = System.nanoTime()
-            var c: HttpURLConnection? = null
+            currentCoroutineContext().ensureActive()
+            val start = System.nanoTime()
+            val call = client.newCall(pingRequest)
+            call.timeout().timeout(TIMEOUT_MS, MILLISECONDS)
             try {
-                c = URL("$BASE/__down?bytes=0").openConnection() as HttpURLConnection
-                c.connectTimeout = TIMEOUT_MS
-                c.readTimeout = TIMEOUT_MS
-                if (c.responseCode == 200) {
-                    c.inputStream.use { it.readBytes() }
-                    times += System.nanoTime() - t0
-                } else {
-                    c.disconnect()
+                times += readResponse(call) { response ->
+                    response.requireOk()
+                    response.body?.source()?.skipAll()
+                    System.nanoTime() - start
                 }
-            } catch (e: IOException) {
-                // a failed sample is skipped
-                c?.disconnect()
+            } catch (_: IOException) {
+                // Skip failed samples.
             }
         }
         val best = times.drop(1).ifEmpty { times }.minOrNull() ?: throw IOException("no ping")
-        (best / 1_000_000.0).roundToInt()
+        return (best / 1_000_000.0).roundToInt()
     }
 
-    /** Four workers move bytes; the first second is warm-up, then live Mbps every 250 ms until the 7 s deadline. */
     private suspend fun transfer(
         stage: Stage,
         report: (Stage, Double) -> Unit,
-        worker: CoroutineScope.(AtomicLong, Long, MutableSet<HttpURLConnection>) -> Unit,
-    ): Double {
+        worker: suspend (TransferWindow) -> Unit,
+    ): Double = coroutineScope {
         report(stage, 0.0)
-        val bytes = AtomicLong(0)
-        val start = System.nanoTime()
-        val deadline = start + DEADLINE_NS
-        // Open connections, closed from here when time is up or the test is cancelled:
-        // a worker blocked in a read or write (a stalled upload has no timeout) has no other way out.
-        val conns: MutableSet<HttpURLConnection> = ConcurrentHashMap.newKeySet()
-        val mbps = coroutineScope {
-            val workers = List(WORKERS) { launch(Dispatchers.IO) { worker(bytes, deadline, conns) } }
-            var baseBytes = 0L
-            var baseAt = 0L
-            var hasBase = false
-            var last = 0.0
-            try {
-                while (true) {
-                    delay(TICK_MS)
-                    val now = System.nanoTime()
-                    if (!hasBase) {
-                        if (now - start >= WARMUP_NS) {
-                            baseBytes = bytes.get()
-                            baseAt = now
-                            hasBase = true
-                        }
-                    } else {
-                        last = mbpsOf(bytes.get() - baseBytes, now - baseAt)
-                        report(stage, last)
+        val window = TransferWindow()
+        val workers = List(WORKERS) {
+            launch(Dispatchers.Default) {
+                try {
+                    while (window.hasTime()) {
+                        ensureActive()
+                        worker(window)
                     }
-                    if (now >= deadline) break
-                    // Workers only stop early on an error; averaging the bytes so far over the rest of the
-                    // window would show a slower link instead of a failed test.
-                    if (workers.all { it.isCompleted }) throw IOException("connection lost")
+                } catch (_: IOException) {
+                    // Other workers can keep measuring when one connection fails.
+                } finally {
+                    window.workerFinished()
                 }
-            } finally {
-                conns.forEach { it.disconnect() }
             }
-            last
         }
-        if (bytes.get() == 0L) throw IOException("no data")
-        return mbps
+        try {
+            var sample = window.sample()
+            while (!sample.done) {
+                delay(TICK_MS)
+                sample = window.sample()
+                sample.mbps?.let { report(stage, it) }
+            }
+            checkNotNull(sample.mbps)
+        } finally {
+            window.stop()
+            workers.forEach { it.cancel() }
+        }
     }
 
-    private fun CoroutineScope.downloadWorker(counter: AtomicLong, deadline: Long, conns: MutableSet<HttpURLConnection>) {
-        val buf = ByteArray(CHUNK)
-        while (isActive && System.nanoTime() < deadline) {
-            val c = URL("$BASE/__down?bytes=$DOWN_BYTES").openConnection() as HttpURLConnection
-            conns += c
-            // A fully read response is closed, not disconnected, so the next request reuses the connection
-            // instead of paying for a new TLS handshake (the server caps one response well below 100 MB).
-            var reusable = false
-            try {
-                c.connectTimeout = TIMEOUT_MS
-                c.readTimeout = TIMEOUT_MS
-                if (c.responseCode != 200) return
-                val input = c.inputStream
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    counter.addAndGet(n.toLong())
-                    if (!isActive || System.nanoTime() >= deadline) return
-                }
-                input.close()
-                reusable = true
-            } catch (e: IOException) {
-                return
-            } finally {
-                conns -= c
-                if (!reusable) c.disconnect()
+    private suspend fun download(window: TransferWindow) {
+        readResponse(transferCall(downRequest, window)) { response ->
+            response.requireOk()
+            val source = response.body?.source() ?: throw IOException("empty download response")
+            val buffer = ByteArray(CHUNK)
+            while (window.hasTime()) {
+                val count = source.read(buffer)
+                if (count < 0) break
+                window.record(count)
             }
         }
     }
 
-    private fun CoroutineScope.uploadWorker(counter: AtomicLong, deadline: Long, conns: MutableSet<HttpURLConnection>) {
-        val buf = ByteArray(CHUNK)
-        while (isActive && System.nanoTime() < deadline) {
-            val c = URL("$BASE/__up").openConnection() as HttpURLConnection
-            conns += c
-            try {
-                c.requestMethod = "POST"
-                c.doOutput = true
-                c.setFixedLengthStreamingMode(UP_BYTES)
-                c.setRequestProperty("Content-Type", "application/octet-stream")
-                c.connectTimeout = TIMEOUT_MS
-                c.readTimeout = TIMEOUT_MS
-                val out = c.outputStream
-                var sent = 0
-                while (sent < UP_BYTES) {
-                    val n = minOf(buf.size, UP_BYTES - sent)
-                    out.write(buf, 0, n)
-                    sent += n
-                    counter.addAndGet(n.toLong())
-                    if (!isActive || System.nanoTime() >= deadline) return
+    private suspend fun upload(window: TransferWindow) {
+        val body = object : RequestBody() {
+            override fun contentType() = uploadType
+            override fun contentLength() = UP_BYTES.toLong()
+            override fun isOneShot() = true
+
+            override fun writeTo(sink: BufferedSink) {
+                val buffer = ByteArray(CHUNK)
+                var remaining = UP_BYTES
+                while (remaining > 0) {
+                    if (!window.hasTime()) throw IOException("upload deadline exceeded")
+                    val count = minOf(buffer.size, remaining)
+                    sink.write(buffer, 0, count)
+                    sink.emit()
+                    window.record(count)
+                    remaining -= count
                 }
-                out.close()
-                if (c.responseCode != 200) return
-            } catch (e: IOException) {
-                return
-            } finally {
-                conns -= c
-                c.disconnect()
             }
         }
+        val request = Request.Builder().url("$BASE/__up").post(body).build()
+        readResponse(transferCall(request, window)) { it.requireOk() }
     }
 
-    private fun mbpsOf(bytes: Long, ns: Long): Double = bytes * 8.0 / (ns / 1e9) / 1e6
+    private fun transferCall(request: Request, window: TransferWindow): Call =
+        client.newCall(request).also { it.timeout().deadlineNanoTime(window.deadline) }
+
+    private fun Response.requireOk() {
+        if (code != 200) throw IOException("HTTP $code")
+    }
+
+    private fun BufferedSource.skipAll() {
+        val buffer = Buffer()
+        while (read(buffer, CHUNK.toLong()) >= 0) buffer.clear()
+    }
+
+    internal suspend fun <T> readResponse(call: Call, read: (Response) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            // Cancellation can run on Main. Socket shutdown belongs on IO, and the
+            // cancelled coroutine can return even if the HTTP callback is still unwinding.
+            continuation.invokeOnCancellation { cleanup.launch { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (continuation.isActive) {
+                        continuation.resumeWith(runCatching { response.use(read) })
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
+
+    internal class TransferWindow(private val clock: () -> Long = System::nanoTime) {
+        private val start = clock()
+        val deadline = start + DURATION_NS
+        @Volatile private var stopped = false
+        private var measuredBytes = 0L
+        private var lastProgress = WARMUP_NS
+        private var stalled = false
+        private var failedWorkers = 0
+
+        internal data class Sample(val mbps: Double?, val done: Boolean)
+
+        fun hasTime(): Boolean = !stopped && deadline - clock() > 0
+
+        fun stop() {
+            stopped = true
+        }
+
+        @Synchronized
+        fun record(count: Int) {
+            val elapsed = clock() - start
+            if (stopped || count <= 0 || elapsed < WARMUP_NS || elapsed >= DURATION_NS) return
+            stalled = stalled || elapsed - lastProgress >= STALL_NS
+            measuredBytes += count
+            lastProgress = elapsed
+        }
+
+        @Synchronized
+        fun workerFinished() {
+            if (hasTime()) failedWorkers++
+        }
+
+        @Synchronized
+        fun sample(): Sample {
+            val elapsed = minOf(clock() - start, DURATION_NS)
+            if (failedWorkers == WORKERS) throw IOException("connection lost")
+            val done = elapsed == DURATION_NS
+            if (done && measuredBytes == 0L) throw IOException("no data after warm-up")
+            if (stalled || elapsed - lastProgress >= STALL_NS) throw IOException("transfer stalled")
+            val measuredNs = elapsed - WARMUP_NS
+            val mbps = if (measuredNs > 0) measuredBytes * 8_000.0 / measuredNs else null
+            return Sample(mbps, done)
+        }
+    }
 }

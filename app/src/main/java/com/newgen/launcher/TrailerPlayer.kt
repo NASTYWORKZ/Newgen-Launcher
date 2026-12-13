@@ -49,6 +49,10 @@ class TrailerPlayer(
     fun unmute() {
         muted = false
         auto = false
+        applyUnmute()
+    }
+
+    private fun applyUnmute() {
         webView?.evaluateJavascript("try{player.unMute();player.setVolume(100);}catch(x){}", null)
     }
 
@@ -102,6 +106,14 @@ class TrailerPlayer(
 
     private inner class Bridge(private val myToken: Int) {
         @JavascriptInterface
+        fun onReady() {
+            main.post {
+                // An unmute during loading can precede the iframe's initial mute.
+                if (myToken == token && !muted) applyUnmute()
+            }
+        }
+
+        @JavascriptInterface
         fun onState(state: Int) {
             main.post {
                 if (myToken != token) return@post
@@ -143,6 +155,7 @@ function onYouTubeIframeAPIReady(){
     events:{
       onReady:function(e){
         try{ if($muted){e.target.mute();}else{e.target.unMute();e.target.setVolume(100);} }catch(x){}
+        NewGen.onReady();
         noCaptions(); e.target.playVideo();},
       onApiChange:function(e){noCaptions();},
       onStateChange:function(e){if(e.data==1){noCaptions();} NewGen.onState(e.data);},

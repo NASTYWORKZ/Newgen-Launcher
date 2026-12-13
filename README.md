@@ -17,6 +17,8 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 **Apps**
 - Favourites row along the bottom, with an All apps grid at the end
 - Hold OK on any app to add or remove it from favourites, move it, open App info or uninstall
+- Hold OK to hide an app from All apps while keeping its favourite. Use Settings → Hidden apps to show it again.
+- Hold OK → Choose banner (16:9) or Choose icon (square) to select a local image. Reset artwork restores the original tile. NewGen saves a small private copy.
 - The focused tile glows in its own main colour with a slow breathing pulse
 
 **Movies and shows**
@@ -26,10 +28,10 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 
 **Music**
 - When something is playing, the cover, track, artist and a progress bar show in the top corner
-- After 30 seconds idle, the screen switches to a music view: blurred album art, a large cover and progress
+- After the idle timeout (30 seconds by default), the screen switches to a music view: blurred album art, a large cover and progress
 
 **Ambient mode**
-- After 30 seconds idle, the app row and description fade away, leaving the artwork, title and clock. Any button brings everything back.
+- After the idle timeout, the app row fades away, leaving the artwork, title and clock. Any button brings everything back.
 
 **Settings** (the gear tile at the end of the row)
 
@@ -41,6 +43,15 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 | Change every | 10s, 15s, 30s, 60s |
 | Trailers | Manual, Autoplay muted, Autoplay with sound |
 | When music plays | Music view, Keep movies |
+| Screensaver | Off, 15s, 30s, 1, 2, 5 or 10 minutes. Off still allows manual fullscreen with Up. |
+| Animation speed | Fast, Normal, Slow. This leaves the title interval unchanged. |
+| Live traffic | Optional connection type and device-wide download/upload Mbps under the date, sampled every two seconds |
+| Speed test | Run a Cloudflare ping, download and upload measurement. This can use significant data. Back cancels. |
+| Hidden apps | Select apps to show again in All apps |
+| Back up / Restore settings | Save or open a NewGen JSON file using the system file picker |
+| Updates | Check GitHub for a newer stable release. Select again to open its page if available. |
+
+A backup includes settings, ordered favourites and hidden app IDs. It excludes artwork, caches, system permissions and installed apps. Restore asks before replacing preferences. Apps missing on the destination stay in the saved list and reappear when installed. Save the backup outside NewGen’s app data. File operations require a compatible document picker.
 
 <p>
   <img src="docs/trailer.jpg" width="49%" alt="Trailer playing behind the UI">
@@ -57,7 +68,7 @@ Download `NewGen-x.y.apk` from the [latest release](../../releases/latest) and s
 
 ```sh
 adb connect <tv-ip>:5555
-adb install -r NewGen-1.3.apk
+adb install -r NewGen-x.y.apk
 ```
 
 Builds are debug-signed. If you built your own copy earlier, uninstall it before installing a release.
@@ -82,15 +93,14 @@ If you've removed other launchers, Android may also just ask which home app to u
 
 **Fire TV**
 
-Fire OS doesn't let another app be the default Home, so NewGen includes an accessibility service that opens NewGen when Amazon's home screen comes up. Turn it on under Settings → Accessibility if it is listed there, or with adb:
+Fire OS doesn't let another app be the default Home, so NewGen includes an accessibility service that opens NewGen when Amazon's home screen comes up. Turn it on under Settings → Accessibility if it is listed there, or run this helper from the repository in PowerShell after connecting with adb. It preserves the other enabled accessibility services.
 
-```sh
-adb shell settings put secure enabled_accessibility_services com.newgen.launcher/com.newgen.launcher.HomeOverrideService
-adb shell settings put secure accessibility_enabled 1
+```powershell
+.\enable-home.ps1 -Device '<tv-ip>:5555'  # replace with your TV address
 ```
 
 - Holding Home goes to Amazon's home screen instead.
-- Fire OS switches the service off when NewGen is updated, so run the two commands again after installing a new version.
+- Fire OS switches the service off when NewGen is updated, so run the helper again after installing a new version.
 
 ## Build from source
 
@@ -116,7 +126,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - Some logos come straight from the catalogue and don't always match the title.
 - Trailers play through YouTube's embedded player.
 - Requires Android 8.0 (API 26) or newer. Tested on an NVIDIA Shield (Android 11) and a Fire TV Stick 4K Max (Fire OS 7).
-- NewGen has no analytics and no account. The only network requests are to Cinemeta, the artwork it links to, YouTube when a trailer plays, and Cloudflare (speed.cloudflare.com) when you run the speed test in settings.
+- NewGen has no analytics and no account. The only network requests are to Cinemeta, the artwork it links to, YouTube when a trailer plays, Cloudflare (speed.cloudflare.com) when you run the speed test, and GitHub when you select Check GitHub. Live traffic reads local counters without a network probe.
 
 Not affiliated with Nuvio, Stremio, Spotify, SoundCloud, NVIDIA or Amazon.
 

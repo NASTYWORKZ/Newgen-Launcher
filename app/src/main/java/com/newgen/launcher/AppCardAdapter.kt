@@ -16,6 +16,7 @@ import androidx.recyclerview.widget.RecyclerView
  */
 class AppCardAdapter(
     private val drawerMode: Boolean,
+    private val motion: () -> ShowcaseSettings.Motion,
     private val onClick: (AppEntry, Int) -> Unit,
     private val onMenu: (AppEntry, Int, View) -> Unit,
     private val onFocus: (Int) -> Unit = {},
@@ -166,7 +167,7 @@ class AppCardAdapter(
                 itemView.context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
             if (scale <= 0f) { glow.alpha = 0.9f; return }
             breathe = android.animation.ValueAnimator.ofFloat(0.5f, 1f).apply {
-                duration = (BREATHE_MS / scale).toLong()
+                duration = (motion().duration(BREATHE_MS) / scale).toLong()
                 repeatCount = android.animation.ValueAnimator.INFINITE
                 repeatMode = android.animation.ValueAnimator.REVERSE
                 interpolator = android.view.animation.AccelerateDecelerateInterpolator()
@@ -200,12 +201,12 @@ class AppCardAdapter(
         private fun animateFocus(focused: Boolean) {
             val s = if (focused) FOCUS_SCALE else 1f
             card.animate().scaleX(s).scaleY(s).translationZ(if (focused) elevation() else 0f)
-                .setDuration(ANIM).setInterpolator(DecelerateInterpolator()).start()
-            ring.animate().alpha(if (focused) 1f else 0f).setDuration(ANIM).start()
-            glow.animate().scaleX(s).scaleY(s).setDuration(ANIM).setInterpolator(DecelerateInterpolator()).start()
-            if (focused) setBreathing(true) else { setBreathing(false); glow.animate().alpha(0f).setDuration(ANIM).start() }
-            dim.animate().alpha(if (focused) 0f else 1f).setDuration(ANIM).start()
-            label.animate().alpha(labelAlpha(focused)).setDuration(ANIM).start()
+                .setDuration(motion().duration(ANIM)).setInterpolator(DecelerateInterpolator()).start()
+            ring.animate().alpha(if (focused) 1f else 0f).setDuration(motion().duration(ANIM)).start()
+            glow.animate().scaleX(s).scaleY(s).setDuration(motion().duration(ANIM)).setInterpolator(DecelerateInterpolator()).start()
+            if (focused) setBreathing(true) else { setBreathing(false); glow.animate().alpha(0f).setDuration(motion().duration(ANIM)).start() }
+            dim.animate().alpha(if (focused) 0f else 1f).setDuration(motion().duration(ANIM)).start()
+            label.animate().alpha(labelAlpha(focused)).setDuration(motion().duration(ANIM)).start()
             itemView.translationZ = if (focused) 1f else 0f
         }
     }

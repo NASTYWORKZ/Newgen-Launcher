@@ -12,6 +12,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
+import android.widget.ScrollView
+import kotlinx.coroutines.CancellationException
 import androidx.core.content.ContextCompat
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +30,10 @@ class SettingsPanel(
     private val root: View,
     private val settings: () -> ShowcaseSettings,
     private val changeSettings: (ShowcaseSettings) -> Unit,
+    private val action: (Action) -> Unit,
 ) {
+    enum class Action { HIDDEN, EXPORT, IMPORT, RELEASES }
+    private var updateJob: Job? = null
     private val dp = context.resources.displayMetrics.density
     private var speedJob: Job? = null
     private var speedLast: String? = null
@@ -128,6 +133,20 @@ class SettingsPanel(
             val s = settings()
             changeSettings(s.copy(intervalSec = next(ShowcaseSettings.INTERVALS, s.intervalSec, dir)))
         }
+        option("Screensaver", {
+            when (val seconds = settings().idleSec) {
+                0 -> "Off"
+                in 1..59 -> "${seconds}s"
+                else -> "${seconds / 60} min"
+            }
+        }, { true }) { dir ->
+            val s = settings()
+            changeSettings(s.copy(idleSec = next(ShowcaseSettings.IDLE_TIMES, s.idleSec, dir)))
+        }
+        option("Animation speed", { settings().motion.label }, { true }) { dir ->
+            val s = settings()
+            changeSettings(s.copy(motion = next(ShowcaseSettings.Motion.entries, s.motion, dir)))
+        }
         header("PLAYBACK")
         option("Trailers", {
             val s = settings()
@@ -143,6 +162,10 @@ class SettingsPanel(
             changeSettings(s.copy(musicView = !s.musicView))
         }
         header("NETWORK")
+        option("Live traffic", { if (settings().network) "On" else "Off" }, { true }) { _ ->
+            val s = settings()
+            changeSettings(s.copy(network = !s.network))
+        }
         val (speedRow, speedValue) = optionRow("Speed test")
         speedValue.text = speedLast ?: "Run"
         speedRow.setOnClickListener {
@@ -165,9 +188,47 @@ class SettingsPanel(
             }
         }
 
+        header("APPS & SETTINGS")
+        fun command(title: String, label: String, target: Action) {
+            val (row, value) = optionRow(title)
+            value.text = label
+            row.setOnClickListener { action(target) }
+        }
+        command("Hidden apps", "Manage", Action.HIDDEN)
+        command("Back up settings", "Save file", Action.EXPORT)
+        command("Restore settings", "Choose file", Action.IMPORT)
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        val (updateRow, updateValue) = optionRow("Updates · v$installed")
+        updateValue.text = "Check GitHub"
+        var newer = false
+        updateRow.setOnClickListener {
+            if (newer) {
+                action(Action.RELEASES)
+            } else if (updateJob?.isActive != true) {
+                updateJob = scope.launch {
+                    updateValue.text = "Checking…"
+                    try {
+                        val tag = ReleaseCheck.latest()
+                        newer = ReleaseCheck.newer(tag, installed)
+                        updateValue.text = if (newer) "$tag · Open release" else "Up to date"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        updateValue.text = "Check failed · Retry"
+                    }
+                }
+            }
+        }
+        val scroll = ScrollView(context).apply {
+            isFocusable = false
+            isVerticalScrollBarEnabled = true
+            addView(box)
+        }
         val scrim = FrameLayout(context).apply {
+            val inset = (24 * dp).toInt()
+            setPadding(0, inset, 0, inset)
             setBackgroundColor(0x80000000.toInt())
-            addView(box, FrameLayout.LayoutParams(
+            addView(scroll, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
             ))
         }
@@ -177,6 +238,7 @@ class SettingsPanel(
         popup.isClippingEnabled = false
         popup.setOnDismissListener {
             speedJob?.cancel()
+            updateJob?.cancel()
             onDismiss(popup)
         }
         onShow(popup)

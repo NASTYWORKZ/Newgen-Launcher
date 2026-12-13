@@ -12,4 +12,9 @@
     <string name="uninstall">Uninstall</string>
     <string name="background">Settings</string>
     <string name="home_override_desc">Opens NewGen whenever the built-in home screen appears, so the Home button goes to NewGen.</string>
+    <string name="hide_app">Hide in All apps</string>
+    <string name="show_app">Show in All apps</string>
+    <string name="choose_banner">Choose banner</string>
+    <string name="choose_icon">Choose icon</string>
+    <string name="reset_art">Reset artwork</string>
 </resources>
