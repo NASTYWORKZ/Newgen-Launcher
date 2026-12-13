@@ -130,6 +130,19 @@
                 android:visibility="gone" />
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/updateNotice"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="34dp"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="6dp"
+            android:background="@drawable/pill_bg"
+            android:textColor="#FFFFFFFF"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
         <LinearLayout
             android:id="@+id/nowPlaying"
             android:layout_width="wrap_content"
@@ -327,19 +340,42 @@
                 android:id="@+id/pills"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:gravity="center_vertical"
+                android:baselineAligned="false"
                 android:layout_marginTop="16dp"
                 android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/btnOpen"
                     style="@style/Pill"
+                    android:drawableStart="@drawable/ic_open_title"
                     android:text="@string/open" />
 
                 <TextView
                     android:id="@+id/btnTrailer"
                     style="@style/Pill"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="12dp"
+                    android:drawableTint="@color/hero_action_text"
+                    android:visibility="gone"
                     android:text="@string/trailer" />
+
+                <TextView
+                    android:id="@+id/fullscreenHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="20dp"
+                    android:drawableStart="@drawable/ic_remote_up"
+                    android:drawablePadding="6dp"
+                    android:gravity="center_vertical"
+                    android:fontFamily="sans-serif-medium"
+                    android:shadowColor="#CC000000"
+                    android:shadowRadius="5"
+                    android:text="@string/fullscreen_hint"
+                    android:textColor="#E6FFFFFF"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
 
                 <FrameLayout
                     android:id="@+id/rotationIndicator"

@@ -2,7 +2,7 @@
 
 A minimal home screen for Android TV, NVIDIA Shield and Fire TV.
 
-Your favourite apps sit in one row along the bottom. Behind them, trending movie and TV artwork rotates, with the title, rating and a short description. Press Up to watch the trailer behind the UI or open the title in Nuvio. When Spotify or SoundCloud is playing, the track shows up on screen too.
+Your favourite apps sit in one row along the bottom. Behind them, trending movie and TV artwork rotates, with the title, rating and a short description. Press Up to focus **Open in Nuvio**, then Up again for fullscreen. When Spotify or SoundCloud is playing, the track shows up on screen too.
 
 ![Home screen](docs/home.jpg)
 
@@ -22,9 +22,9 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 - The focused tile glows in its own main colour with a slow breathing pulse
 
 **Movies and shows**
-- Press Up for **OPEN** and **TRAILER**; Left and Right there skip between titles
-- **OPEN** jumps straight to the title's page in Nuvio
-- **TRAILER** plays the YouTube trailer full-screen behind the UI, which then disappears completely. Any button brings it back; Back stops it.
+- Press Up from the apps to focus **Open in Nuvio**. OK opens the title's details. Press Up again to hide the controls and browse fullscreen with Left and Right.
+- With **Autoplay with sound**, available trailers start after about four seconds. Left and Right on **Open in Nuvio** switch titles directly. Back stops a preview and restores the **Trailer** action for replay.
+- Manual mode keeps **Trailer**. Muted previews offer **Unmute**. A manually started trailer has a **Stop** action.
 
 **Music**
 - When something is playing, the cover, track, artist and a progress bar show in the top corner
@@ -49,7 +49,8 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 | Speed test | Run a Cloudflare ping, download and upload measurement. This can use significant data. Back cancels. |
 | Hidden apps | Select apps to show again in All apps |
 | Back up / Restore settings | Save or open a NewGen JSON file using the system file picker |
-| Updates | Check GitHub for a newer stable release. Select again to open its page if available. |
+| Auto updates | Daily by default. Choose Off for manual checks only. |
+| Updates | Check now, download a release or install a verified update. |
 
 A backup includes settings, ordered favourites and hidden app IDs. It excludes artwork, caches, system permissions and installed apps. Restore asks before replacing preferences. Apps missing on the destination stay in the saved list and reappear when installed. Save the backup outside NewGen’s app data. File operations require a compatible document picker.
 
@@ -102,6 +103,14 @@ Fire OS doesn't let another app be the default Home, so NewGen includes an acces
 - Holding Home goes to Amazon's home screen instead.
 - Fire OS switches the service off when NewGen is updated, so run the helper again after installing a new version.
 
+## Updating NewGen
+
+Install 1.5 or newer once on each TV to enable the updater. While Home is open, NewGen checks for a newer stable [GitHub release](https://github.com/NASTYWORKZ/Newgen-Launcher/releases/latest) once a day. It retries failed checks after an hour. Pushing a commit alone does not trigger an update.
+
+With automatic updates on, NewGen downloads the APK on an unmetered connection. On a metered connection, choose **Download** in settings. Choose **Install** and confirm on the TV. If prompted, allow NewGen to install apps, then select **Install** again. If Fire OS disables the Home override after an update, repeat the Home setup above.
+
+For maintainers, increase both the version name and version code, sign with the existing key and publish a stable release. For example, tag `v1.6` should contain `NewGen-1.6.apk` with version name `1.6`. The updater requires GitHub's SHA-256 digest, a matching file size up to 64 MiB, the same package and signing certificates, and a higher version code.
+
 ## Build from source
 
 Needs JDK 17+ and the Android SDK (compileSdk 34). Put your SDK path in `local.properties`:
@@ -126,7 +135,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - Some logos come straight from the catalogue and don't always match the title.
 - Trailers play through YouTube's embedded player.
 - Requires Android 8.0 (API 26) or newer. Tested on an NVIDIA Shield (Android 11) and a Fire TV Stick 4K Max (Fire OS 7).
-- NewGen has no analytics and no account. The only network requests are to Cinemeta, the artwork it links to, YouTube when a trailer plays, Cloudflare (speed.cloudflare.com) when you run the speed test, and GitHub when you select Check GitHub. Live traffic reads local counters without a network probe.
+- NewGen has no analytics and no account. Network requests go to Cinemeta, the artwork it links to, YouTube when a trailer plays, Cloudflare (speed.cloudflare.com) when you run the speed test, and GitHub for automatic or manual update checks and downloads. Live traffic reads local counters without a network probe.
 
 Not affiliated with Nuvio, Stremio, Spotify, SoundCloud, NVIDIA or Amazon.
 

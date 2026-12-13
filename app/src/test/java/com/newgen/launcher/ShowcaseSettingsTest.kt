@@ -6,6 +6,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShowcaseSettingsTest {
+    @Test fun soundAutoplayLeavesOnlyOpenBeforeAndDuringPlayback() {
+        val settings = ShowcaseSettings(autoplayTrailers = true, autoplaySound = true)
+        for (preview in listOf(false, true)) {
+            assertEquals(ShowcaseSettings.TrailerAction.HIDDEN,
+                settings.trailerAction(true, manual = false, preview = preview, blocked = false))
+        }
+    }
+
+    @Test fun manualAndMutedModesKeepTheRelevantAction() {
+        val manual = ShowcaseSettings()
+        val muted = manual.copy(autoplayTrailers = true)
+        assertEquals(ShowcaseSettings.TrailerAction.PLAY, manual.trailerAction(true, false, false, false))
+        assertEquals(ShowcaseSettings.TrailerAction.PLAY, muted.trailerAction(true, false, false, false))
+        assertEquals(ShowcaseSettings.TrailerAction.UNMUTE, muted.trailerAction(true, false, true, false))
+        assertEquals(ShowcaseSettings.TrailerAction.STOP, muted.trailerAction(true, true, false, false))
+    }
+
+    @Test fun blockedPreviewCanBeStartedManuallyOnlyWithATrailer() {
+        val settings = ShowcaseSettings(autoplayTrailers = true, autoplaySound = true)
+        assertEquals(ShowcaseSettings.TrailerAction.PLAY, settings.trailerAction(true, false, false, true))
+        assertEquals(ShowcaseSettings.TrailerAction.HIDDEN, settings.trailerAction(false, false, false, true))
+        assertEquals(ShowcaseSettings.TrailerAction.STOP, settings.trailerAction(true, true, false, true))
+    }
 
     @Test
     fun `sanitized drops a genre the show type does not offer`() {

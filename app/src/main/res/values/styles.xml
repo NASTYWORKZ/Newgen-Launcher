@@ -1,15 +1,16 @@
 <resources>
     <style name="Pill">
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">34dp</item>
-        <item name="android:minWidth">96dp</item>
+        <item name="android:layout_height">39dp</item>
+        <item name="android:minWidth">108dp</item>
         <item name="android:gravity">center</item>
-        <item name="android:paddingStart">20dp</item>
-        <item name="android:paddingEnd">20dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
         <item name="android:background">@drawable/pill_bg</item>
-        <item name="android:textColor">@color/pill_text</item>
-        <item name="android:textSize">11sp</item>
-        <item name="android:letterSpacing">0.14</item>
+        <item name="android:textColor">@color/hero_action_text</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:drawablePadding">8dp</item>
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:focusable">true</item>
         <item name="android:clickable">true</item>

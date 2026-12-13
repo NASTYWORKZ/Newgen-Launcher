@@ -17,9 +17,20 @@ data class ShowcaseSettings(
     val idleSec: Int = 30,
     val motion: Motion = Motion.NORMAL,
     val network: Boolean = false,
+    val autoUpdates: Boolean = true,
 ) {
     /** Only these fields decide which catalogue is fetched. */
     fun catalogKey() = Triple(show, list, effectiveGenre)
+
+    enum class TrailerAction { HIDDEN, PLAY, UNMUTE, STOP }
+
+    fun trailerAction(hasTrailer: Boolean, manual: Boolean, preview: Boolean, blocked: Boolean) = when {
+        manual -> TrailerAction.STOP
+        !hasTrailer -> TrailerAction.HIDDEN
+        preview && !autoplaySound -> TrailerAction.UNMUTE
+        !autoplayTrailers || !autoplaySound || blocked -> TrailerAction.PLAY
+        else -> TrailerAction.HIDDEN
+    }
 
     enum class Motion(val label: String, private val factor: Double) {
         FAST("Fast", 0.5), NORMAL("Normal", 1.0), SLOW("Slow", 1.5);
@@ -61,6 +72,7 @@ data class ShowcaseSettings(
             .putInt("idleSec", idleSec)
             .putString("motion", motion.name)
             .putBoolean("network", network)
+            .putBoolean("autoUpdates", autoUpdates)
             .apply()
     }
 
@@ -90,6 +102,7 @@ data class ShowcaseSettings(
                 idleSec = p.getInt("idleSec", 30).takeIf { it in IDLE_TIMES } ?: 30,
                 motion = Motion.entries.find { it.name == p.getString("motion", null) } ?: Motion.NORMAL,
                 network = p.getBoolean("network", false),
+                autoUpdates = p.getBoolean("autoUpdates", true),
             )
             return s.sanitized()
         }

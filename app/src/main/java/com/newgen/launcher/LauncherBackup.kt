@@ -19,6 +19,7 @@ data class LauncherBackup(val settings: ShowcaseSettings, val favourites: List<S
         put("idle", settings.idleSec)
         put("motion", settings.motion.name)
         put("network", settings.network)
+        put("autoUpdates", settings.autoUpdates)
         put("favourites", JSONArray(favourites))
         put("hidden", JSONArray(hidden.toList()))
     }.toString(2)
@@ -53,6 +54,7 @@ data class LauncherBackup(val settings: ShowcaseSettings, val favourites: List<S
                 idleSec = json.get("idle") as Int,
                 motion = ShowcaseSettings.Motion.valueOf(json.get("motion") as String),
                 network = json.get("network") as Boolean,
+                autoUpdates = if (json.has("autoUpdates")) json.get("autoUpdates") as Boolean else true,
             )
             require(settings.intervalSec in ShowcaseSettings.INTERVALS &&
                 settings.idleSec in ShowcaseSettings.IDLE_TIMES && settings == settings.sanitized())

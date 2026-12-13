@@ -13,7 +13,6 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.ScrollView
-import kotlinx.coroutines.CancellationException
 import androidx.core.content.ContextCompat
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -31,9 +30,9 @@ class SettingsPanel(
     private val settings: () -> ShowcaseSettings,
     private val changeSettings: (ShowcaseSettings) -> Unit,
     private val action: (Action) -> Unit,
+    private val updates: LauncherUpdates,
 ) {
     enum class Action { HIDDEN, EXPORT, IMPORT, RELEASES }
-    private var updateJob: Job? = null
     private val dp = context.resources.displayMetrics.density
     private var speedJob: Job? = null
     private var speedLast: String? = null
@@ -197,28 +196,24 @@ class SettingsPanel(
         command("Hidden apps", "Manage", Action.HIDDEN)
         command("Back up settings", "Save file", Action.EXPORT)
         command("Restore settings", "Choose file", Action.IMPORT)
-        val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-        val (updateRow, updateValue) = optionRow("Updates · v$installed")
-        updateValue.text = "Check GitHub"
-        var newer = false
-        updateRow.setOnClickListener {
-            if (newer) {
-                action(Action.RELEASES)
-            } else if (updateJob?.isActive != true) {
-                updateJob = scope.launch {
-                    updateValue.text = "Checking…"
-                    try {
-                        val tag = ReleaseCheck.latest()
-                        newer = ReleaseCheck.newer(tag, installed)
-                        updateValue.text = if (newer) "$tag · Open release" else "Up to date"
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        updateValue.text = "Check failed · Retry"
-                    }
-                }
+        header("NEWGEN · v${updates.installed}")
+        option("Auto updates", { if (settings().autoUpdates) "Daily" else "Off" }, { true }) { _ ->
+            val s = settings()
+            changeSettings(s.copy(autoUpdates = !s.autoUpdates))
+        }
+        val (updateRow, updateValue) = optionRow("Update")
+        updateRow.setOnClickListener { updates.select() }
+        val (checkRow, checkValue) = optionRow("Check GitHub")
+        checkValue.text = "Check now"
+        checkRow.setOnClickListener { updates.checkNow() }
+        val updateObserver = scope.launch {
+            updates.status.collect { status ->
+                updateValue.text = status.message
+                if (status.tag == null && checkRow.hasFocus()) updateRow.requestFocus()
+                checkRow.visibility = if (status.tag != null) View.VISIBLE else View.GONE
             }
         }
+        command("Release notes", "Open GitHub", Action.RELEASES)
         val scroll = ScrollView(context).apply {
             isFocusable = false
             isVerticalScrollBarEnabled = true
@@ -238,7 +233,7 @@ class SettingsPanel(
         popup.isClippingEnabled = false
         popup.setOnDismissListener {
             speedJob?.cancel()
-            updateJob?.cancel()
+            updateObserver.cancel()
             onDismiss(popup)
         }
         onShow(popup)

@@ -1,8 +1,10 @@
 <resources>
     <string name="app_name">NewGen</string>
-    <string name="open">OPEN</string>
-    <string name="trailer">TRAILER</string>
-    <string name="stop">STOP</string>
+    <string name="open">Open in Nuvio</string>
+    <string name="trailer">Trailer</string>
+    <string name="unmute">Unmute</string>
+    <string name="stop">Stop</string>
+    <string name="fullscreen_hint">Fullscreen</string>
     <string name="all_apps">All apps</string>
     <string name="add_fav">Add to favourites</string>
     <string name="remove_fav">Remove from favourites</string>

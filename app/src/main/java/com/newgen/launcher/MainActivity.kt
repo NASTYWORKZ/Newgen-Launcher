@@ -90,6 +90,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private lateinit var pills: View
     private lateinit var btnOpen: TextView
     private lateinit var btnTrailer: TextView
+    private lateinit var fullscreenHint: TextView
     private lateinit var rotationIndicator: View
     private lateinit var rotationFill: View
     private lateinit var row: RecyclerView
@@ -156,11 +157,12 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private var menu: PopupWindow? = null
     private var settingsPopup: PopupWindow? = null
     private lateinit var files: LauncherFiles
+    private lateinit var updates: LauncherUpdates
     private lateinit var networkStatus: NetworkStatus
     private var hidden = emptySet<String>()
     private var appLoadJob: Job? = null
     private val settingsPanel by lazy {
-        SettingsPanel(this, scope, root, { settings }, ::changeSettings, ::settingsAction)
+        SettingsPanel(this, scope, root, { settings }, ::changeSettings, ::settingsAction, updates)
     }
     private fun motion(ms: Long) = settings.motion.duration(ms)
 
@@ -220,6 +222,17 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         trailer = TrailerPlayer(this, trailerContainer, this)
         nowPlayingController = NowPlayingController(this, ::renderNowPlaying)
         settings = ShowcaseSettings.load(this)
+        updates = LauncherUpdates(this, scope)
+        scope.launch {
+            val notice = findViewById<TextView>(R.id.updateNotice)
+            updates.status.collect { status ->
+                notice.isVisible = !ambient && status.tag != null
+                if (status.tag != null) {
+                    val action = if (status.canInstall) "Install in Settings" else "See Settings"
+                    notice.text = "NewGen ${status.tag} · $action"
+                }
+            }
+        }
         hidden = apps.hidden()
         files = LauncherFiles(this, scope, apps,
             snapshot = { LauncherBackup(settings, apps.favourites(), hidden) },
@@ -262,6 +275,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     override fun onStart() {
         super.onStart()
         started = true
+        updates.schedule(settings.autoUpdates, foreground = true)
         networkStatus.show(settings.network)
         nowPlayingController.start()
         updateRotation()
@@ -282,6 +296,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     override fun onStop() {
         started = false
+        updates.schedule(settings.autoUpdates, foreground = false)
         networkStatus.show(false)
         stopTrailer()
         handler.removeCallbacks(autoplayRunnable)
@@ -355,6 +370,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         pills = findViewById(R.id.pills)
         btnOpen = findViewById(R.id.btnOpen)
         btnTrailer = findViewById(R.id.btnTrailer)
+        fullscreenHint = findViewById(R.id.fullscreenHint)
         rotationIndicator = findViewById(R.id.rotationIndicator)
         rotationFill = findViewById(R.id.rotationFill)
         row = findViewById(R.id.row)
@@ -439,6 +455,14 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     }
 
     private fun setupPills() {
+        for (button in listOf(btnOpen, btnTrailer)) {
+            button.setOnFocusChangeListener { view, focused ->
+                val scale = if (focused) 1.055f else 1f
+                view.animate().scaleX(scale).scaleY(scale)
+                    .translationZ(if (focused) 6 * dp else 0f)
+                    .setDuration(motion(160)).setInterpolator(easeOut).start()
+            }
+        }
         btnOpen.setOnClickListener { openInNuvio() }
         btnTrailer.setOnClickListener {
             when {
@@ -446,7 +470,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                     // Autoplaying muted: TRAILER turns it into a normal trailer with sound.
                     trailer.unmute()
                     handler.removeCallbacks(autoplayTimeout)
-                    btnTrailer.setText(R.string.stop)
+                    updateTrailerButton()
                     scheduleUiFade()
                 }
                 trailer.isActive -> stopTrailer()
@@ -577,6 +601,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun enterAmbient(showDesc: Boolean = false, byUser: Boolean = false) {
         ambient = true
+        findViewById<View>(R.id.updateNotice).isVisible = false
         ambientDesc = showDesc
         ambientByUser = byUser
         row.animate().alpha(0f).translationY(24 * dp).setDuration(motion(AMBIENT_MS)).setStartDelay(0).setInterpolator(easeInOut).start()
@@ -600,6 +625,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun exitAmbient(animate: Boolean) {
         if (!ambient) return
         ambient = false
+        findViewById<View>(R.id.updateNotice).isVisible = updates.status.value.tag != null
         ambientDesc = false
         ambientByUser = false
         setMusicMode(false, animate)
@@ -735,7 +761,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         handler.removeCallbacks(rotationFallback)
         rotationFill.scaleX = 0f
         val duration = wallClock(settings.intervalSec * 1000L)
-        rotationIndicator.isVisible = titles.size > 1 && duration != null
+        updateActionHint()
         if (titles.size <= 1) return
         if (duration == null) {
             if (rotationShouldRun()) handler.postDelayed(rotationFallback, settings.intervalSec * 1000L)
@@ -746,8 +772,16 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (!rotationShouldRun()) rotationAnim.pause()
     }
 
+    // Reuse the paused progress bar's space for a non-focusable remote hint.
+    private fun updateActionHint() {
+        val focused = btnOpen.hasFocus() || btnTrailer.hasFocus()
+        fullscreenHint.isVisible = focused && !manualTrailer
+        rotationIndicator.isVisible = !focused && !trailer.isActive && titles.size > 1 && wallClock(1000L) != null
+    }
+
     private fun updateRotation() {
         if (!::rotationAnim.isInitialized) return
+        updateActionHint()
         if (wallClock(1000L) == null) {
             handler.removeCallbacks(rotationFallback)
             if (rotationShouldRun()) handler.postDelayed(rotationFallback, settings.intervalSec * 1000L)
@@ -866,10 +900,27 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     }
 
     private fun updateTrailerButton() {
-        val has = titles.getOrNull(index)?.trailer != null
-        if (!has && btnTrailer.isFocused) btnOpen.requestFocus()
-        btnTrailer.isVisible = has
-        btnTrailer.setText(if (manualTrailer) R.string.stop else R.string.trailer)
+        val title = titles.getOrNull(index)
+        val action = settings.trailerAction(
+            hasTrailer = title?.trailer != null,
+            manual = manualTrailer,
+            preview = autoplayTrailer,
+            blocked = npPlaying || title?.id == autoplaySkipId,
+        )
+        val show = action != ShowcaseSettings.TrailerAction.HIDDEN
+        if (!show && btnTrailer.isFocused) btnOpen.requestFocus()
+        btnTrailer.isVisible = show
+        if (show && btnTrailer.tag != action) {
+            val (label, icon) = when (action) {
+                ShowcaseSettings.TrailerAction.STOP -> R.string.stop to R.drawable.ic_preview_stop
+                ShowcaseSettings.TrailerAction.UNMUTE -> R.string.unmute to R.drawable.ic_preview_sound
+                else -> R.string.trailer to R.drawable.ic_preview_play
+            }
+            btnTrailer.setText(label)
+            btnTrailer.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+            btnTrailer.tag = action
+        }
+        updateActionHint()
     }
 
     private fun loadBackdrop(url: String) {
@@ -943,7 +994,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         trailer.play(id)
         handler.removeCallbacks(autoplayStartTimeout)
         handler.postDelayed(autoplayStartTimeout, AUTOPLAY_START_TIMEOUT_MS)
-        btnTrailer.setText(R.string.stop)
+        updateTrailerButton()
         updateRotation()
         updateGlow()
     }
@@ -953,7 +1004,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (settings.autoplayTrailers) handler.postDelayed(autoplayRunnable, AUTOPLAY_DELAY_MS)
     }
 
-    /** Muted autoplay after a title has been on screen for a few seconds. Never while music plays. */
+    /** Autoplay after a title has been on screen for a few seconds. Never while music plays. */
     private fun tryAutoplay() {
         if (!settings.autoplayTrailers || trailer.isActive) return
         val t = titles.getOrNull(index) ?: return
@@ -964,6 +1015,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             return
         }
         trailer.play(id, muted = !settings.autoplaySound, auto = true)
+        updateTrailerButton()
         handler.removeCallbacks(autoplayTimeout)
         handler.postDelayed(autoplayTimeout, AUTOPLAY_MAX_MS)
         handler.removeCallbacks(autoplayStartTimeout)
@@ -975,7 +1027,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun stopTrailer() {
         if (!trailer.isActive) return
         trailer.stop()
-        btnTrailer.setText(R.string.trailer)
+        updateTrailerButton()
         handler.removeCallbacks(fadeUiRunnable)
         handler.removeCallbacks(autoplayTimeout)
         handler.removeCallbacks(autoplayStartTimeout)
@@ -1107,6 +1159,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun closeDrawer() {
         if (!drawerOpen) return
         drawerOpen = false
+        if (!trailer.isActive) scheduleAutoplay()
         drawerBgJob?.cancel()
         menu?.dismiss()
         uiLayer.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -1253,6 +1306,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             },
             onDismiss = { popup ->
                 if (settingsPopup === popup) settingsPopup = null
+                if (started && !trailer.isActive) scheduleAutoplay()
                 if (!musicMode) infoBlock.fadeTo(1f, 250).start()
                 resetIdle()
                 updateRotation()
@@ -1302,6 +1356,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         s.save(this)
         if (s.idleSec != old.idleSec) resetIdle()
         if (s.network != old.network) networkStatus.show(started && s.network)
+        if (s.autoUpdates != old.autoUpdates) updates.schedule(s.autoUpdates, started)
         if (s.catalogKey() != old.catalogKey()) {
             loadJob?.cancel()
             // Debounce so cycling through genres doesn't fire a request per step.
@@ -1312,6 +1367,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (s.autoplayTrailers != old.autoplayTrailers || s.autoplaySound != old.autoplaySound) {
             if (autoplayTrailer) stopTrailer()
             if (s.autoplayTrailers) { autoplaySkipId = null; scheduleAutoplay() }
+            updateTrailerButton()
         }
         if (s.musicView != old.musicView) updateMusicMode()
     }
@@ -1323,7 +1379,12 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun renderNowPlaying(info: NowPlayingInfo?) {
         npInfo = info
         if (info == null) {
+            val musicEnded = npPlaying
             npPlaying = false
+            if (musicEnded) {
+                updateTrailerButton()
+                if (started && !trailer.isActive) scheduleAutoplay()
+            }
             npArtKey = null
             if (npArtBitmap != null || npArt.drawable != null) setArt(null)
             updateMusicMode()
@@ -1357,6 +1418,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         val wasPlaying = npPlaying
         npPlaying = info.playing
         if (npPlaying && !wasPlaying && autoplayTrailer) stopTrailer()
+        if (npPlaying != wasPlaying) updateTrailerButton()
 
         val key = "${info.title}|${info.artist}|${info.artUri}|${info.artBitmap?.let(::artFingerprint)}"
         if (key != npArtKey) {
