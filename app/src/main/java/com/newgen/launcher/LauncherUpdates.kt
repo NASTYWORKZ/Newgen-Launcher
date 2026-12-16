@@ -10,6 +10,7 @@ import android.util.Log
 import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -20,7 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** One job for both explicit and scheduled checks. Only an explicit Install can launch system UI. */
+/** Main-thread controller with one job for checks. Only an explicit Install opens system UI. */
 class LauncherUpdates(private val context: Context, private val scope: CoroutineScope) {
     val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
@@ -36,7 +37,7 @@ class LauncherUpdates(private val context: Context, private val scope: Coroutine
             prefs.getString("sha", null).orEmpty())
     }.getOrNull()
 
-    data class Status(val message: String, val tag: String? = null, val canInstall: Boolean = false)
+    data class Status(val message: String, val tag: String? = null, val canInstall: Boolean = false, val progress: Int? = null)
     private val mutableStatus = MutableStateFlow(Status("Check now"))
     val status = mutableStatus.asStateFlow()
 
@@ -95,7 +96,7 @@ class LauncherUpdates(private val context: Context, private val scope: Coroutine
     }
 
     fun select() {
-        if (work?.isActive == true) return
+        if (work?.isCompleted == false) return
         val release = candidate
         val file = ready
         when {
@@ -111,7 +112,15 @@ class LauncherUpdates(private val context: Context, private val scope: Coroutine
 
     private suspend fun download(release: ReleaseCheck.Release) {
         mutableStatus.value = Status("Downloading ${release.tag}…", release.tag)
-        ready = UpdateApk.download(context, release)
+        try {
+            ready = UpdateApk.download(context, release) { percent ->
+                // StateFlow is thread-safe. Inline callbacks finish before the terminal status.
+                mutableStatus.value = Status("Downloading ${release.tag}… $percent%", release.tag, progress = percent)
+            }
+        } catch (e: CancellationException) {
+            displayCandidate(release)
+            throw e
+        }
         displayCandidate(release)
     }
 
@@ -121,8 +130,8 @@ class LauncherUpdates(private val context: Context, private val scope: Coroutine
     }
 
     private fun perform(message: String, block: suspend () -> Unit) {
-        if (work?.isActive == true) return
-        work = scope.launch {
+        if (work?.isCompleted == false) return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             mutableStatus.value = Status(message, candidate?.tag)
             try {
                 block()
@@ -138,6 +147,8 @@ class LauncherUpdates(private val context: Context, private val scope: Coroutine
                 else mutableStatus.value = Status("Retry download", release.tag)
             }
         }
+        work = job
+        job.start()
     }
 
     private fun openInstaller(file: File) {

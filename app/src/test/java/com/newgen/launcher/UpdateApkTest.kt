@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -44,6 +45,38 @@ class UpdateApkTest {
         val both = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
         assertEquals(both, UpdateApk.signingFlags(28))
         assertEquals(both, UpdateApk.signingFlags(34))
+    }
+
+    @Test
+    fun `stream reports each whole percentage once across short reads`() {
+        val payload = "a".repeat(1000).toByteArray()
+        val progress = mutableListOf<Int>()
+        val input = object : ByteArrayInputStream(payload) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                super.read(buffer, offset, minOf(length, 3))
+        }
+        val output = ByteArrayOutputStream()
+        UpdateApk.copyVerified(
+            input, output, payload.size.toLong(),
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3",
+            onProgress = { progress += it }
+        ) {}
+        assertEquals((0..100).toList(), progress)
+        assertArrayEquals(payload, output.toByteArray())
+    }
+
+    @Test
+    fun `failed stream validation never reports completion`() {
+        for (payload in listOf("ab", "abcd", "xyz")) {
+            val progress = mutableListOf<Int>()
+            assertThrows(IOException::class.java) {
+                UpdateApk.copyVerified(
+                    payload.byteInputStream(), ByteArrayOutputStream(), release.size, release.sha256,
+                    onProgress = { progress += it }
+                ) {}
+            }
+            assertEquals(listOf(0, if (payload == "ab") 66 else 99), progress)
+        }
     }
 
     @Test
@@ -163,6 +196,7 @@ class UpdateApkTest {
             val directory = temporary.newFolder()
             val reading = CountDownLatch(1)
             val cancelled = CountDownLatch(1)
+            val progress = mutableListOf<Int>()
             val call = object : Call {
                 override fun request() = Request.Builder().url(release.url).build()
                 override fun execute(): Response = Response.Builder()
@@ -179,10 +213,21 @@ class UpdateApkTest {
                 UpdateApk.downloadTo(directory, release, { partial ->
                     with(UpdateApk) {
                         call.useCancellableResponse { _, checkActive ->
-                            partial.writeBytes(bytes.copyOf(1))
-                            reading.countDown()
-                            if (!cancelled.await(5, SECONDS)) error("Call did not cancel")
-                            checkActive()
+                            val input = object : ByteArrayInputStream(bytes) {
+                                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                                    if (pos > 0) {
+                                        reading.countDown()
+                                        check(cancelled.await(5, SECONDS)) { "Call did not cancel" }
+                                    }
+                                    return super.read(buffer, offset, 1)
+                                }
+                            }
+                            partial.outputStream().use { output ->
+                                UpdateApk.copyVerified(
+                                    input, output, release.size, release.sha256,
+                                    onProgress = { progress += it }, checkActive = checkActive
+                                )
+                            }
                         }
                     }
                 }) { error("Cancelled transfer reached APK validation") }
@@ -192,6 +237,7 @@ class UpdateApkTest {
             worker.join()
             assertTrue(worker.isCancelled)
             assertTrue(call.isCanceled())
+            assertEquals(listOf(0, 33), progress)
             assertTrue(directory.listFiles()!!.isEmpty())
         }
     }

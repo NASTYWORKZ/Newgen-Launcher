@@ -18,6 +18,8 @@ data class ShowcaseSettings(
     val motion: Motion = Motion.NORMAL,
     val network: Boolean = false,
     val autoUpdates: Boolean = true,
+    val playbackTime: Boolean = false,
+    val trailersOnly: Boolean = false,
 ) {
     /** Only these fields decide which catalogue is fetched. */
     fun catalogKey() = Triple(show, list, effectiveGenre)
@@ -73,6 +75,8 @@ data class ShowcaseSettings(
             .putString("motion", motion.name)
             .putBoolean("network", network)
             .putBoolean("autoUpdates", autoUpdates)
+            .putBoolean("playbackTime", playbackTime)
+            .putBoolean("trailersOnly", trailersOnly)
             .apply()
     }
 
@@ -103,6 +107,8 @@ data class ShowcaseSettings(
                 motion = Motion.entries.find { it.name == p.getString("motion", null) } ?: Motion.NORMAL,
                 network = p.getBoolean("network", false),
                 autoUpdates = p.getBoolean("autoUpdates", true),
+                playbackTime = p.getBoolean("playbackTime", false),
+                trailersOnly = p.getBoolean("trailersOnly", false),
             )
             return s.sanitized()
         }

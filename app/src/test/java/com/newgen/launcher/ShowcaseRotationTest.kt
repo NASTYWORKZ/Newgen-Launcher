@@ -6,6 +6,25 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ShowcaseRotationTest {
+    @Test fun playbackTimeExcludesStartupAndBufferingButStillRotatesArtwork() {
+        val clock = ShowcaseRotation()
+        fun mode(loading: Boolean, active: Boolean = true) =
+            ShowcaseRotation.mode(true, true, false, active, false, playbackTime = true, waitingForVideo = loading)
+        clock.update(0, 15_000, mode(true, false), restart = true)
+        clock.update(400, 15_000, mode(true))
+        assertNull(clock.deadline)
+        clock.update(5_000, 15_000, mode(false))
+        assertEquals(20_000L, clock.deadline)
+        clock.update(7_000, 15_000, mode(true))
+        assertNull(clock.deadline)
+        clock.update(10_000, 15_000, mode(false))
+        assertEquals(23_000L, clock.deadline)
+        clock.update(23_000, 15_000, mode(false, false), restart = true)
+        assertEquals(38_000L, clock.deadline)
+        assertEquals(Mode.FULLSCREEN, ShowcaseRotation.mode(true, true, false, true, false,
+            playbackTime = false, waitingForVideo = true))
+    }
+
     @Test fun fullscreenIgnoresHiddenFocusAndRunningPreviews() {
         for (preview in listOf(true, false)) for (focus in listOf(true, false)) {
             assertEquals(Mode.FULLSCREEN, ShowcaseRotation.mode(true, true, false, preview, focus))

@@ -66,10 +66,18 @@ object UpdateApk {
             }
         }
 
-    suspend fun download(context: Context, release: ReleaseCheck.Release): File =
+    /**
+     * Reports whole transfer percentages on the IO thread. Cache hits skip the callback.
+     * 100% means the transfer passed size and digest checks. APK verification follows.
+     */
+    suspend fun download(
+        context: Context,
+        release: ReleaseCheck.Release,
+        onProgress: (Int) -> Unit = {}
+    ): File =
         withContext(Dispatchers.IO) {
             operations.withLock {
-                val apk = downloadTo(updatesDirectory(context), release, { fetch(release, it) }) {
+                val apk = downloadTo(updatesDirectory(context), release, { fetch(release, it, onProgress) }) {
                     verifyArchive(context, it, release)
                 }
                 approve(apk)
@@ -162,7 +170,7 @@ object UpdateApk {
         val jobContext = currentCoroutineContext()
         return try {
             apk.inputStream().buffered().use { input ->
-                copyVerified(input, null, release.size, release.sha256, jobContext::ensureActive)
+                copyVerified(input, null, release.size, release.sha256, checkActive = jobContext::ensureActive)
             }
             jobContext.ensureActive()
             verifyArchive(apk)
@@ -174,7 +182,7 @@ object UpdateApk {
         }
     }
 
-    private suspend fun fetch(release: ReleaseCheck.Release, partial: File) {
+    private suspend fun fetch(release: ReleaseCheck.Release, partial: File, onProgress: (Int) -> Unit) {
         val request = Request.Builder()
             .url(release.url)
             .header("Accept-Encoding", "identity")
@@ -188,7 +196,7 @@ object UpdateApk {
             }
             body.byteStream().use { input ->
                 partial.outputStream().buffered().use { output ->
-                    copyVerified(input, output, release.size, release.sha256, checkActive)
+                    copyVerified(input, output, release.size, release.sha256, onProgress, checkActive)
                 }
             }
         }
@@ -247,12 +255,16 @@ object UpdateApk {
         output: OutputStream?,
         size: Long,
         sha256: String,
+        onProgress: ((Int) -> Unit)? = null,
         checkActive: () -> Unit
     ) {
         if (size !in 1..MAX_SIZE) throw IOException("Invalid update size")
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         var remaining = size
+        var reported = 0
+        checkActive()
+        onProgress?.invoke(reported)
         while (remaining > 0) {
             checkActive()
             val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
@@ -261,11 +273,21 @@ object UpdateApk {
             digest.update(buffer, 0, count)
             output?.write(buffer, 0, count)
             remaining -= count
+            if (onProgress != null) {
+                val percent = ((size - remaining) * 100 / size).toInt().coerceAtMost(99)
+                if (percent > reported) {
+                    checkActive()
+                    onProgress(percent)
+                    reported = percent
+                }
+            }
         }
         checkActive()
         if (input.read() != -1) throw IOException("Update exceeds its declared size")
         val actual = digest.digest().joinToString("") { "%02x".format(it) }
         if (actual != sha256) throw IOException("Update SHA-256 does not match the release")
+        checkActive()
+        onProgress?.invoke(100)
     }
 
     // Fire OS on API 28 only collects archive certificates when GET_SIGNATURES is set.

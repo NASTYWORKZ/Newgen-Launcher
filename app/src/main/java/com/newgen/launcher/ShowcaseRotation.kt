@@ -26,8 +26,10 @@ internal class ShowcaseRotation {
     companion object {
         fun mode(
             visible: Boolean, fullscreen: Boolean, manual: Boolean, preview: Boolean, controlsFocused: Boolean,
+            playbackTime: Boolean = false, waitingForVideo: Boolean = false,
         ): Mode = when {
             !visible || manual -> Mode.PAUSED
+            fullscreen && playbackTime && waitingForVideo -> Mode.PAUSED
             fullscreen -> Mode.FULLSCREEN
             preview || controlsFocused -> Mode.PAUSED
             else -> Mode.HOME

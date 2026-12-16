@@ -35,7 +35,7 @@ class SettingsPanel(
     private val action: (Action) -> Unit,
     private val updates: LauncherUpdates,
 ) {
-    enum class Action { HIDDEN, EXPORT, IMPORT, RELEASES }
+    enum class Action { HIDDEN, EXPORT, IMPORT, RELEASES, DIAGNOSTICS }
     private val dp = context.resources.displayMetrics.density
     private var speedJob: Job? = null
     private var speedLast: String? = null
@@ -171,6 +171,16 @@ class SettingsPanel(
             val n = (cur + (if (dir < 0) -1 else 1)).mod(3)
             changeSettings(s.copy(autoplayTrailers = n != 0, autoplaySound = n == 2))
         }
+        option("Fullscreen timer", { if (settings().playbackTime) "Playback time" else "Total time" },
+            { settings().autoplayTrailers }) { _ ->
+            val s = settings()
+            changeSettings(s.copy(playbackTime = !s.playbackTime))
+        }
+        option("Fullscreen titles", { if (settings().trailersOnly) "Trailers only" else "All titles" },
+            { settings().autoplayTrailers }) { _ ->
+            val s = settings()
+            changeSettings(s.copy(trailersOnly = !s.trailersOnly))
+        }
         option("When music plays", { if (settings().musicView) "Music view" else "Keep movies" }, { true }) { _ ->
             val s = settings()
             changeSettings(s.copy(musicView = !s.musicView))
@@ -230,6 +240,7 @@ class SettingsPanel(
         renderUpdate(openingStatus)
         val updateObserver = scope.launch { updates.status.collect { renderUpdate(it) } }
         command("Release notes", "Open GitHub", Action.RELEASES)
+        command("Diagnostics", "View", Action.DIAGNOSTICS)
         val scroll = ScrollView(context).apply {
             isFocusable = false
             isVerticalScrollBarEnabled = true

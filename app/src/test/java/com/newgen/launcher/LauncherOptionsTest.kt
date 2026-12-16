@@ -8,7 +8,7 @@ class LauncherOptionsTest {
     private val backup = LauncherBackup(
         ShowcaseSettings(ShowcaseSettings.Show.TV, ShowcaseSettings.ListKind.TOP, "Drama", 60,
             musicView = false, autoplayTrailers = true, autoplaySound = true, idleSec = 0,
-            motion = ShowcaseSettings.Motion.FAST, network = true),
+            motion = ShowcaseSettings.Motion.FAST, network = true, playbackTime = true, trailersOnly = true),
         listOf("org.tv.b", "org.tv.a"), setOf("org.tv.c")
     )
 
@@ -16,9 +16,19 @@ class LauncherOptionsTest {
         assertEquals(backup, LauncherBackup.read(backup.encode().byteInputStream()))
     }
 
+    @Test fun oldBackupsKeepTotalTimeAndAllowArtwork() {
+        val previous = JSONObject(backup.encode()).apply {
+            remove("playbackTime")
+            remove("trailersOnly")
+        }
+        val restored = LauncherBackup.read(previous.toString().byteInputStream())
+        assertEquals(backup.settings.copy(playbackTime = false, trailersOnly = false), restored.settings)
+    }
+
     @Test fun invalidImportsFailBeforeRestore() {
         for ((key, value) in listOf("format" to "other", "motion" to "INVALID", "idle" to -1,
-            "genre" to "Unknown", "interval" to 0, "network" to "true", "hidden" to "oops")) {
+            "genre" to "Unknown", "interval" to 0, "network" to "true", "hidden" to "oops",
+            "playbackTime" to 1, "trailersOnly" to "true")) {
             val bad = JSONObject(backup.encode()).put(key, value).toString()
             assertTrue(key, runCatching { LauncherBackup.read(bad.byteInputStream()) }.isFailure)
         }

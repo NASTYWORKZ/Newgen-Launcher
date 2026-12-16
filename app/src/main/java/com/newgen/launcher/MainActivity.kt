@@ -135,12 +135,42 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private lateinit var rotationAnim: ObjectAnimator
     private val rotation = ShowcaseRotation()
     private var resumed = false
+    private var hasResumed = false
     private var logoToken = 0
     private var logoRequest: coil.request.Disposable? = null
+    private var nextBackdrop: coil.request.Disposable? = null
+    private var nextLogo: coil.request.Disposable? = null
+    private val logoCache = object : android.util.LruCache<String, Visuals.Logo>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Visuals.Logo) = value.bitmap.allocationByteCount
+    }
     private var logoJob: Job? = null
     private var loadJob: Job? = null
     private var settings = ShowcaseSettings()
-    private val trailerAvailability = TrailerAvailability()
+    private val diagnostics = PlaybackDiagnostics()
+    private val trailerAvailability by lazy {
+        val history = getSharedPreferences("trailer_history", MODE_PRIVATE)
+        TrailerAvailability(
+            knownGood = history.getString("working", null)?.split(',').orEmpty(),
+            saveGood = { ids -> history.edit().putString("working", ids.joinToString(",")).apply() },
+        )
+    }
+    private val trailersOnly get() = ambient && settings.trailersOnly && settings.autoplayTrailers && !npPlaying
+    private var waitingForPreview = false
+    private val preparePreview = Runnable {
+        if (canAutoplay()) trailerAvailability.preview(titles.getOrNull(index))?.let(trailer::prepare)
+    }
+    private val prepareNext = Runnable {
+        if (resumed && ambient && !musicMode && !npPlaying && settings.autoplayTrailers &&
+            (!trailer.isActive || (autoplayTrailer && trailer.playing)) &&
+            titles.size > 1 && rotation.deadline != null) {
+            trailerAvailability.preview(titles[nextIndex()])?.let(trailer::prepare)
+        }
+    }
+    private val fadePreview = Runnable {
+        if (ambient && autoplayTrailer && trailer.playing && rotation.deadline != null && nextIndex() != index) {
+            trailerContainer.fadeTo(0f, PREVIEW_FADE_MS).setInterpolator(easeInOut).start()
+        }
+    }
 
     // apps state
     private var allApps: List<AppEntry> = emptyList()
@@ -184,7 +214,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private val autoplayRunnable = Runnable { tryAutoplay() }
     private val autoplayTimeout = Runnable { if (autoplayTrailer && !ambient) advancePreview() }
     private val rotateTitle = Runnable {
-        if (rotationMode() != ShowcaseRotation.Mode.PAUSED) step(nextIndex() - index)
+        if (rotationMode() != ShowcaseRotation.Mode.PAUSED) advancePreview()
     }
 
     // A trailer that never starts must not stall rotation (autoplay) or leave the screen stuck on STOP (clicked).
@@ -228,7 +258,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 notice.isVisible = !ambient && status.tag != null
                 if (status.tag != null) {
                     val action = if (status.canInstall) "Install in Settings" else "See Settings"
-                    notice.text = "NewGen ${status.tag} · $action"
+                    notice.text = if (status.progress != null) status.message else "NewGen ${status.tag} · $action"
                 }
             }
         }
@@ -283,7 +313,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         super.onResume()
         resumed = true
         exitAmbient(animate = false)
-        playEntrance()
+        playEntrance(returning = hasResumed)
+        hasResumed = true
         resetIdle()
         updateRotation()
         scheduleAutoplay()
@@ -292,7 +323,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     override fun onPause() {
         resumed = false
         handler.removeCallbacks(idleRunnable)
-        handler.removeCallbacks(autoplayRunnable)
+        cancelAutoplay()
+        cancelPrefetch()
         stopTrailer()
         updateRotation()
         super.onPause()
@@ -306,6 +338,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         handler.removeCallbacks(autoplayRunnable)
         nowPlayingController.stop()
         updateRotation()
+        diagnostics.dismiss()
         menu?.dismiss()
         settingsPopup?.dismiss()
         super.onStop()
@@ -318,6 +351,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         kenBurnsA.cancel()
         kenBurnsB.cancel()
         trailer.stop()
+        cancelPrefetch()
+        logoCache.evictAll()
         scope.cancel()
         super.onDestroy()
     }
@@ -325,6 +360,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // Home pressed while we are already home: reset to a calm state.
+        diagnostics.dismiss()
         menu?.dismiss()
         settingsPopup?.dismiss()
         if (drawerOpen) closeDrawer()
@@ -501,10 +537,12 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             // Fullscreen hero (entered with Up) or fullscreen clicked trailer: Left/Right browse titles
             // without leaving it; a clicked trailer moves on to that title's trailer.
             val browse = if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else 0
-            if ((ambientByUser || manualTrailer) && browse != 0) {
+            if (!musicMode && browse != 0) {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     val playTrailer = manualTrailer
-                    step(browse)
+                    val destination = trailerAvailability.browse(titles, index, browse, trailersOnly && !playTrailer)
+                    if (destination == index) return true
+                    step(destination - index)
                     if (playTrailer) {
                         if (availableTrailer() != null) startTrailer()
                         else finishManualTrailer()
@@ -581,14 +619,16 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     // region entrance + ambient
 
     /** Row slides up and fades in, info block fades in (Home pressed / back from an app). */
-    private fun playEntrance() {
+    private fun playEntrance(returning: Boolean) {
         row.animate().cancel()
-        row.alpha = 0f
-        row.translationY = 24 * dp
-        row.animate().alpha(1f).translationY(0f).setDuration(motion(ENTRANCE_MS)).setStartDelay(motion(60)).setInterpolator(easeOut).start()
+        row.alpha = if (returning) 0.86f else 0f
+        row.translationY = (if (returning) 5 else 24) * dp
+        val duration = if (returning) 220L else ENTRANCE_MS
+        row.animate().alpha(1f).translationY(0f).setDuration(motion(duration))
+            .setStartDelay(if (returning) 0L else motion(60)).setInterpolator(easeOut).start()
         if (titles.isNotEmpty()) {
-            infoBlock.alpha = 0f
-            infoBlock.fadeTo(1f, ENTRANCE_MS).start()
+            if (!returning) infoBlock.alpha = 0f
+            infoBlock.fadeTo(1f, duration).start()
         }
     }
 
@@ -613,7 +653,13 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         ambientByUser = byUser
         handler.removeCallbacks(idleRunnable)
         handler.removeCallbacks(autoplayTimeout)
-        if (!trailer.isActive) scheduleAutoplay()
+        if (!trailer.isActive) {
+            if (trailersOnly && trailerAvailability.preview(titles.getOrNull(index)) == null && titles.size > 1) {
+                val destination = nextIndex()
+                if (destination != index) step(destination - index)
+            }
+            scheduleAutoplay()
+        }
         row.animate().alpha(0f).translationY(24 * dp).setDuration(motion(AMBIENT_MS)).setStartDelay(0).setInterpolator(easeInOut).start()
         descView.fadeTo(if (showDesc) 1f else 0f, AMBIENT_MS).start()
         pills.fadeTo(0f, AMBIENT_MS).start()
@@ -639,6 +685,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         findViewById<View>(R.id.updateNotice).isVisible = updates.status.value.tag != null
         ambientDesc = false
         ambientByUser = false
+        if (autoplayTrailer && trailer.playing) trailerContainer.fadeTo(1f, 180).start()
+        trailer.discardPrepared()
         setMusicMode(false, animate)
         val d = if (animate) ENTRANCE_MS else 0L
         row.animate().alpha(1f).translationY(0f).setDuration(motion(d)).setStartDelay(0).setInterpolator(easeOut).start()
@@ -721,6 +769,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun setTitles(list: List<Title>, replace: Boolean = false) {
         if (titles.isEmpty() || replace) {
             val wasEmpty = titles.isEmpty()
+            trailerAvailability.resetCycle()
+            cancelAutoplay()
             if (trailer.isActive) stopTrailer()
             titles = list
             index = 0
@@ -745,14 +795,14 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun step(dir: Int) {
         if (titles.isEmpty()) return
-        if (trailer.isActive) stopTrailer()
+        if (trailer.isActive) stopTrailer(keepPrepared = true)
         index = (index + dir).mod(titles.size)
         showTitle(first = false)
         restartRotation()
     }
 
     private fun nextIndex() = trailerAvailability.nextIndex(
-        titles, index, preferVideo = ambient && settings.autoplayTrailers && !npPlaying,
+        titles, index, preferVideo = ambient && settings.autoplayTrailers && !npPlaying, only = trailersOnly,
     )
 
     private fun rotationMode() = ShowcaseRotation.mode(
@@ -761,6 +811,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         manual = manualTrailer,
         preview = autoplayTrailer,
         controlsFocused = currentFocus === btnOpen || currentFocus === btnTrailer,
+        playbackTime = settings.playbackTime,
+        waitingForVideo = waitingForPreview || (autoplayTrailer && !trailer.playing),
     )
 
     /**
@@ -795,12 +847,18 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         rotation.update(now, interval, mode, restart)
         if (!restart && previous == rotation.deadline) return
         handler.removeCallbacks(rotateTitle)
+        handler.removeCallbacks(prepareNext)
+        handler.removeCallbacks(fadePreview)
         rotationAnim.cancel()
         if (restart) rotationFill.scaleX = 0f
         val deadline = rotation.deadline ?: return
         handler.postAtTime(rotateTitle, deadline)
         // Only draw progress when visible. Fullscreen and disabled animations use the same deadline.
-        if (mode != ShowcaseRotation.Mode.HOME) return
+        if (mode == ShowcaseRotation.Mode.FULLSCREEN) {
+            handler.postAtTime(prepareNext, maxOf(now, deadline - 4_000L))
+            handler.postAtTime(fadePreview, maxOf(now, deadline - motion(PREVIEW_FADE_MS)))
+            return
+        }
         val remaining = (deadline - now).coerceIn(0L, interval)
         val duration = wallClock(remaining) ?: return
         rotationAnim.setFloatValues(1f - remaining.toFloat() / interval, 1f)
@@ -810,6 +868,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun showTitle(first: Boolean) {
         val t = titles.getOrNull(index) ?: return
+        trailerAvailability.shown(t)
         // Don't leave the previous title's action clickable during the artwork transition.
         updateTrailerButton()
         loadBackdrop(t.background)
@@ -837,10 +896,46 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 if (ambient) infoBlock.post { retargetAmbientInfo(400) }
             }, motion(OUT_MS) + 10)
         }
-        // Preload the next backdrop + logo so the crossfade is instant.
-        titles.getOrNull(nextIndex())?.let {
-            imageLoader.enqueue(ImageRequest.Builder(this).data(it.background).allowHardware(false).build())
-            it.logo?.let { url -> imageLoader.enqueue(ImageRequest.Builder(this).data(url).allowHardware(false).build()) }
+        cancelPrefetch()
+        if (titles.size > 1 && resumed) handler.postDelayed(prefetchArtwork, 650)
+    }
+
+    private val prefetchArtwork = Runnable {
+        if (!resumed || titles.size < 2 || musicMode) return@Runnable
+        val next = nextIndex()
+        if (next == index) return@Runnable
+        val title = titles[next]
+        nextBackdrop = imageLoader.enqueue(artRequest(title.background).build())
+        title.logo?.takeIf { logoCache.get(it) == null }?.let {
+            nextLogo = imageLoader.enqueue(artRequest(it, logo = true).build())
+        }
+    }
+
+    private fun cancelPrefetch() {
+        handler.removeCallbacks(prefetchArtwork)
+        nextBackdrop?.dispose()
+        nextLogo?.dispose()
+        nextBackdrop = null
+        nextLogo = null
+    }
+
+    // Display and prefetch share decode sizes and memory keys. Avoid full poster-size logo decodes.
+    private fun artRequest(url: String, logo: Boolean = false): ImageRequest.Builder {
+        val display = resources.displayMetrics
+        val width = if (logo) (340 * dp).toInt() else display.widthPixels
+        val height = if (logo) (110 * dp).toInt() else display.heightPixels
+        return ImageRequest.Builder(this).data(url).allowHardware(false)
+            .size(width, height)
+            .scale(if (logo) coil.size.Scale.FIT else coil.size.Scale.FILL)
+            .memoryCacheKey("$url@$width:$height")
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            cancelPrefetch()
+            logoCache.evictAll()
+            if (::trailer.isInitialized) trailer.discardPrepared()
         }
     }
 
@@ -848,6 +943,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun bindInfo(t: Title) {
         val token = ++logoToken
         logoJob?.cancel()
+        logoRequest?.dispose()
+        val cachedLogo = t.logo?.let { logoCache.get(it) }
         titleView.text = t.name
         logo.setImageDrawable(null)
         val showText = {
@@ -856,12 +953,13 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         }
         if (t.logo == null) {
             showText()
+        } else if (cachedLogo != null) {
+            showLogo(BitmapDrawable(resources, cachedLogo.bitmap), cachedLogo.pad)
         } else {
             titleView.visibility = View.INVISIBLE
             logo.visibility = View.INVISIBLE
-            logoRequest?.dispose()
             logoRequest = imageLoader.enqueue(
-                ImageRequest.Builder(this).data(t.logo).allowHardware(false)
+                artRequest(t.logo, logo = true)
                     .target(
                         onSuccess = { d ->
                             val bmp = (d as? BitmapDrawable)?.bitmap
@@ -873,7 +971,10 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                                 }
                                 if (token != logoToken) return@launch
                                 if (processed == null) showLogo(d, 0)
-                                else showLogo(BitmapDrawable(resources, processed.bitmap), processed.pad)
+                                else {
+                                    logoCache.put(t.logo, processed)
+                                    showLogo(BitmapDrawable(resources, processed.bitmap), processed.pad)
+                                }
                             }
                         },
                         onError = { if (token == logoToken) showText() },
@@ -940,9 +1041,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun loadBackdrop(url: String) {
         val token = ++backdropToken
-        val req = ImageRequest.Builder(this)
-            .data(url)
-            .allowHardware(false)
+        val req = artRequest(url)
             .target(onSuccess = { d -> if (token == backdropToken) crossfadeBackdrop(d) })
             .build()
         backdropRequest?.dispose() // holding Left/Right must not queue a download per title passed
@@ -1009,27 +1108,46 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         playTrailer(id, auto = false)
     }
 
-    private fun scheduleAutoplay() {
+    private fun cancelAutoplay(keepPrepared: Boolean = false) {
         handler.removeCallbacks(autoplayRunnable)
-        if (!canAutoplay()) return
+        handler.removeCallbacks(preparePreview)
+        waitingForPreview = false
+        if (!keepPrepared) trailer.discardPrepared()
+    }
+
+    private fun scheduleAutoplay(immediate: Boolean = false) {
+        val eligible = canAutoplay() && trailerAvailability.preview(titles.getOrNull(index)) != null
+        cancelAutoplay(keepPrepared = eligible)
+        waitingForPreview = eligible && ambient
+        updateRotation()
+        if (!eligible) return
+        if (!ambient && !immediate) handler.postDelayed(preparePreview, 700)
         // Let held D-pad presses settle without building a WebView for every title passed.
-        handler.postDelayed(autoplayRunnable, if (ambient) FULLSCREEN_DELAY_MS else AUTOPLAY_DELAY_MS)
+        handler.postDelayed(autoplayRunnable, when {
+            immediate -> 0L
+            ambient -> FULLSCREEN_DELAY_MS
+            else -> AUTOPLAY_DELAY_MS
+        })
     }
 
     private fun canAutoplay() = resumed && settings.autoplayTrailers && !trailer.isActive &&
         !npPlaying && !drawerOpen && menu == null && settingsPopup == null
 
     private fun tryAutoplay() {
-        if (!canAutoplay()) return
-        val id = availableTrailer() ?: return
-        if (id == trailerAvailability.stoppedPreview) return
+        waitingForPreview = false
+        val id = trailerAvailability.preview(titles.getOrNull(index))
         // Don't load another iframe at the very end of the current title's slot.
-        if (ambient && rotation.deadline?.let { it - SystemClock.uptimeMillis() < 3_000L } == true) return
+        if (!canAutoplay() || id == null ||
+            (ambient && rotation.deadline?.let { it - SystemClock.uptimeMillis() < 3_000L } == true)) {
+            trailer.discardPrepared()
+            updateRotation()
+            return
+        }
         playTrailer(id, auto = true)
     }
 
     private fun playTrailer(id: String, auto: Boolean) {
-        handler.removeCallbacks(autoplayRunnable)
+        cancelAutoplay(keepPrepared = true)
         handler.removeCallbacks(autoplayTimeout)
         handler.removeCallbacks(autoplayStartTimeout)
         handler.removeCallbacks(fadeUiRunnable)
@@ -1042,9 +1160,9 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         updateGlow()
     }
 
-    private fun stopTrailer() {
+    private fun stopTrailer(keepPrepared: Boolean = false) {
         if (!trailer.isActive) return
-        trailer.stop()
+        trailer.stop(keepPrepared)
         updateTrailerButton()
         handler.removeCallbacks(fadeUiRunnable)
         handler.removeCallbacks(autoplayTimeout)
@@ -1054,24 +1172,39 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         updateGlow()
     }
 
-    override fun onTrailerPlaying() {
+    override fun onTrailerPlaying(startupMs: Long) {
+        diagnostics.started(startupMs)
+        trailer.videoId?.let(trailerAvailability::played)
         handler.removeCallbacks(autoplayStartTimeout)
-        trailerContainer.fadeTo(1f, 650).setInterpolator(easeInOut).start()
+        trailerContainer.fadeTo(1f, 420).setInterpolator(easeInOut).start()
+        updateRotation()
         if (!trailer.auto) scheduleUiFade()
     }
 
-    private fun advancePreview() {
-        if (titles.size > 1) step(nextIndex() - index) else stopTrailer()
+    override fun onBufferingChanged(buffering: Boolean, elapsedMs: Long) {
+        if (buffering) trailer.discardPrepared() else diagnostics.buffered(elapsedMs)
+        updateRotation()
+    }
+
+    private fun advancePreview(ended: Boolean = false) {
+        val next = nextIndex()
+        if (next != index) step(next - index) else {
+            // Allow the only working trailer to finish, then recheck for recovered previews.
+            if (ended || !trailersOnly) stopTrailer()
+            else if (!trailer.isActive && trailersOnly) scheduleAutoplay()
+            restartRotation()
+        }
     }
 
     override fun onTrailerEnded() {
-        if (trailer.auto) advancePreview() else finishManualTrailer()
+        if (trailer.auto) advancePreview(ended = true) else finishManualTrailer()
     }
 
     override fun onTrailerStalled() {
-        // A stalled stream may be playable later. Don't mark its video ID as unavailable.
+        diagnostics.stalled()
         if (autoplayTrailer) {
-            advancePreview()
+            trailer.videoId?.let { trailerAvailability.failed(it, -3) }
+            advancePreview(ended = true)
         } else if (manualTrailer) {
             trailerAvailability.stoppedPreview = trailer.videoId
             finishManualTrailer()
@@ -1087,15 +1220,35 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     override fun onTrailerError(code: Int) {
         val id = trailer.videoId ?: return
-        trailerAvailability.failed(id)
+        diagnostics.failed(code)
+        trailerAvailability.failed(id, code)
         val preview = trailer.auto
         stopTrailer()
         // A rejected embed can have another trailer in the same catalogue entry.
         if (availableTrailer() != null) {
-            if (preview) scheduleAutoplay() else startTrailer()
+            if (preview) scheduleAutoplay(immediate = true) else startTrailer()
+        } else if (preview && canSkipFailedPreview()) {
+            advancePreview()
         } else if (!preview) {
             finishManualTrailer()
             Toast.makeText(this, "Trailer unavailable", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Keep the title stable while the user is deciding whether to open it.
+    private fun canSkipFailedPreview() = canAutoplay() &&
+        (ambient || (!btnOpen.hasFocus() && !btnTrailer.hasFocus()))
+
+    override fun onPreparationError(id: String, code: Int) {
+        val current = !trailer.isActive && availableTrailer() == id
+        diagnostics.failed(code)
+        trailerAvailability.failed(id, code)
+        if (current) {
+            updateTrailerButton()
+            if (availableTrailer() == null && canSkipFailedPreview()) advancePreview()
+        } else if (ambient && (rotation.deadline ?: 0L) - SystemClock.uptimeMillis() > 1_800L) {
+            handler.removeCallbacks(prepareNext)
+            handler.post(prepareNext)
         }
     }
 
@@ -1175,6 +1328,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (drawerOpen) return
         drawerOpen = true
         menu?.dismiss()
+        cancelAutoplay()
         if (autoplayTrailer) stopTrailer()
         updateRotation()
         drawerBgJob?.cancel()
@@ -1294,6 +1448,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (y < margin) y = loc[1] + card.height + gap
         y = y.coerceIn(margin, maxOf(margin, root.height - h - margin))
         menu = popup
+        cancelAutoplay()
         if (autoplayTrailer) stopTrailer()
         updateRotation()
         popup.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
@@ -1348,6 +1503,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         settingsPanel.show(
             onShow = { popup ->
                 settingsPopup = popup
+                cancelAutoplay()
                 updateRotation()
                 if (autoplayTrailer) stopTrailer()
                 // Keep the centred panel clear of the description underneath.
@@ -1366,8 +1522,9 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
     private fun settingsAction(action: SettingsPanel.Action) {
-        settingsPopup?.dismiss()
+        if (action != SettingsPanel.Action.DIAGNOSTICS) settingsPopup?.dismiss()
         when (action) {
+            SettingsPanel.Action.DIAGNOSTICS -> diagnostics.show(this, root, updates.installed) { resetIdle() }
             SettingsPanel.Action.HIDDEN -> {
                 if (hidden.isEmpty()) {
                     toast("No hidden apps · Hold OK on an app to hide it")
@@ -1467,7 +1624,11 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         }
         val wasPlaying = npPlaying
         npPlaying = info.playing
-        if (npPlaying && !wasPlaying && autoplayTrailer) stopTrailer()
+        if (npPlaying && !wasPlaying) {
+            cancelAutoplay()
+            if (autoplayTrailer) stopTrailer()
+            updateRotation()
+        }
         if (npPlaying != wasPlaying) {
             updateTrailerButton()
             if (!npPlaying) scheduleAutoplay()
@@ -1585,6 +1746,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         private const val AMBIENT_MOVE_MS = 900L
         private const val AMBIENT_SCALE = 0.8f
         private const val AUTOPLAY_DELAY_MS = 4_000L
+        private const val PREVIEW_FADE_MS = 380L
         private const val FULLSCREEN_DELAY_MS = 400L
         private const val FULLSCREEN_START_TIMEOUT_MS = 8_000L
         private const val AUTOPLAY_MAX_MS = 60_000L

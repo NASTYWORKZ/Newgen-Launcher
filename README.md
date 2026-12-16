@@ -25,17 +25,18 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 - Press Up from the apps to focus **Open in Nuvio**. OK opens the title's details. Press Up again to hide the controls and browse fullscreen with Left and Right.
 - With **Autoplay with sound**, NewGen requests a trailer after four seconds on Home and after 0.4 seconds in fullscreen. Actual playback depends on YouTube and the connection. Left and Right on **Open in Nuvio** switch titles directly. Back stops a preview and restores the **Trailer** action for replay.
 - Manual mode keeps **Trailer**. Muted previews offer **Unmute**. A manually started trailer has a **Stop** action.
-- If a video fails to start, NewGen can try up to two other trailers already supplied for the title. When none are available the Trailer button disappears. Failed videos are skipped for the rest of the launcher session.
-- After playback starts, a preview stuck buffering for five seconds advances to the next title. A trailer you started yourself gets 15 seconds to recover, then you can retry it.
-- Trailer playback starts once the sound mode is set. The artwork fades into the trailer after playback stabilises. YouTube controls its own branding and may still display a title or playback icons.
+- If a video fails, NewGen tries up to two alternatives and remembers which worked. The Trailer button disappears when no trailer is available. Removed or blocked videos are skipped for the session. Temporary failures get a two-minute break before another attempt.
+- A preview stuck buffering for five seconds advances to the next title. A trailer you started yourself gets 15 seconds to recover, then you can retry it.
+- When memory allows, NewGen prepares the next player and artwork ahead of time. Only one player gets a playback request at a time. The artwork fades into the trailer after playback stabilises. YouTube controls its own branding and may still display a title or playback icons.
 
 **Music**
 - When something is playing, the cover, track, artist and a progress bar show in the top corner
 - After the idle timeout (30 seconds by default), the screen switches to a music view: blurred album art, a large cover and progress
 
 **Ambient mode**
-- After the idle timeout, the app row fades away. The screensaver and **Up twice** use the same **Change every** interval, including during autoplay. At 15 seconds the title changes every 15 seconds, including loading time. A preview that ends or stalls can move on sooner.
-- With autoplay enabled, automatic fullscreen rotation prefers titles with a different available video. When none are available it keeps rotating artwork. Left and Right after **Up twice** still browse all titles and restart the interval. Manually started trailers can play to the end.
+- The idle screensaver and **Up twice** use the same fullscreen view. Left and Right browse titles in catalogue order and restart the interval. Back restores the controls.
+- **Total time** keeps the existing **Change every** interval. At 15 seconds that includes loading and buffering. **Playback time** pauses the countdown during those waits. A preview that ends or stalls can move on sooner. Trailers started manually can play to the end.
+- Automatic fullscreen playback favours different videos, avoids recent repeats when possible and shuffles after each pass. **All titles** lets you browse every title and falls back to rotating artwork. **Trailers only** skips titles without a playable preview, even while browsing. If only one trailer works, it can finish. Artwork stays on screen while no trailer is available.
 
 **Settings** (the gear tile at the end of the row)
 
@@ -48,6 +49,8 @@ Settings opens on the right. Use Up and Down to move between options and Left an
 | Genre | Any, or one of the catalogue's genres |
 | Change every | 10s, 15s, 30s, 60s. Controls artwork rotation and fullscreen previews. |
 | Trailers | Manual, Autoplay muted, Autoplay with sound |
+| Fullscreen timer | Total time (default), Playback time |
+| Fullscreen titles | All titles (default), Trailers only |
 | When music plays | Music view, Keep movies |
 | Screensaver | Off, 15s, 30s, 1, 2, 5 or 10 minutes. Off still allows manual fullscreen with Up. |
 | Animation speed | Fast, Normal, Slow. This leaves the title interval unchanged. |
@@ -56,7 +59,8 @@ Settings opens on the right. Use Up and Down to move between options and Left an
 | Hidden apps | Select apps to show again in All apps |
 | Back up / Restore settings | Save or open a NewGen JSON file using the system file picker |
 | Auto updates | Daily by default. Choose Off for manual checks only. |
-| Updates | Check now, download a release or install a verified update. |
+| Update | Check now, see download progress or install a verified update. |
+| Diagnostics | View startup and buffering times, failures, stalls, available memory and connection type. |
 
 A backup includes settings, ordered favourites and hidden app IDs. It excludes artwork, caches, system permissions and installed apps. Restore asks before replacing preferences. Apps missing on the destination stay in the saved list and reappear when installed. Save the backup outside NewGen’s app data. File operations require a compatible document picker.
 
@@ -141,7 +145,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - Some logos come straight from the catalogue and don't always match the title.
 - Trailers play through YouTube's embedded player.
 - Requires Android 8.0 (API 26) or newer. Tested on an NVIDIA Shield (Android 11) and a Fire TV Stick 4K Max (Fire OS 7).
-- NewGen has no analytics and no account. Network requests go to Cinemeta, the artwork it links to, YouTube when a trailer plays, Cloudflare (speed.cloudflare.com) when you run the speed test, and GitHub for automatic or manual update checks and downloads. Live traffic reads local counters without a network probe.
+- NewGen has no analytics and no account. Network requests go to Cinemeta, the artwork it links to, YouTube when a trailer is prepared or played, Cloudflare (speed.cloudflare.com) when you run the speed test, and GitHub for automatic or manual update checks and downloads. Live traffic reads local counters without a network probe.
+- NewGen remembers up to 128 working YouTube video IDs on the device to choose between trailers. Diagnostics are kept in memory for the current session. Neither is included in a settings backup.
 
 Not affiliated with Nuvio, Stremio, Spotify, SoundCloud, NVIDIA or Amazon.
 

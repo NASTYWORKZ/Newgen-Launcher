@@ -1,6 +1,7 @@
 package com.newgen.launcher
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
 import android.os.Handler
@@ -27,59 +28,94 @@ class TrailerPlayer(
     private val listener: Listener,
 ) {
     interface Listener {
-        fun onTrailerPlaying()
+        fun onTrailerPlaying(startupMs: Long)
+        fun onBufferingChanged(buffering: Boolean, elapsedMs: Long)
         fun onTrailerStalled()
         fun onTrailerEnded()
         fun onTrailerError(code: Int)
+        fun onPreparationError(id: String, code: Int)
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private var bufferingSince: Long? = null
-    private val stallTimeout = Runnable {
-        val since = bufferingSince
-        if (since != null && isActive) {
-            Log.w("NewGen", "Trailer stalled for ${SystemClock.elapsedRealtime() - since} ms")
-            listener.onTrailerStalled()
-        }
-    }
-    private var webView: WebView? = null
-    private var token = 0
-    var videoId: String? = null
-        private set
+    private var active: Slot? = null
+    private var prepared: Slot? = null
+    val videoId get() = active?.id
+    val isActive get() = active != null
+    val playing get() = active?.let { it.started && it.bufferingSince == null } == true
 
-    val isActive get() = videoId != null
-
-    /** True while playing muted (autoplay); [unmute] turns it into a normal trailer. */
     var muted = false
         private set
-
-    /** True while this is an autoplayed trailer (muted or not); [unmute] makes it a normal one. */
     var auto = false
         private set
 
     fun unmute() {
         muted = false
         auto = false
-        if (bufferingSince != null) {
-            main.removeCallbacks(stallTimeout)
-            main.postDelayed(stallTimeout, MANUAL_STALL_MS)
+        val slot = active ?: return
+        slot.bufferingSince?.let {
+            main.removeCallbacks(slot.timeout)
+            main.postAtTime(slot.timeout, it + MANUAL_STALL_MS)
         }
-        applyUnmute()
+        if (slot.requested) slot.view.evaluateJavascript("player.unMute();player.setVolume(100)", null)
     }
 
-    private fun applyUnmute() {
-        webView?.evaluateJavascript("try{player.unMute();player.setVolume(100);}catch(x){}", null)
+    /** Only cue a fresh frame. No second stream, retained playback or shared player controls. */
+    fun prepare(id: String) {
+        if (id == videoId || prepared?.id == id) return
+        discardPrepared()
+        val memory = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
+        if (memory.lowMemory || memory.availMem < memory.threshold + 96L * 1024 * 1024) return
+        prepared = Slot(id)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    fun discardPrepared() {
+        val old = prepared ?: return
+        prepared = null
+        old.dispose()
+    }
+
     fun play(id: String, muted: Boolean = false, auto: Boolean = muted) {
-        stop()
-        val requestedAt = SystemClock.elapsedRealtime()
-        videoId = id
+        val now = SystemClock.elapsedRealtime()
+        stop(keepPrepared = true)
         this.muted = muted
         this.auto = auto
-        val myToken = ++token
-        val wv = WebView(context).apply {
+        // A WebView may have been suspended while hidden. Don't adopt a stale, unready frame.
+        val next = prepared?.takeIf { it.id == id && (it.ready || now - it.createdAt < 6_000L) }
+        if (next == null) discardPrepared()
+        prepared = null
+        val slot = next ?: Slot(id)
+        active = slot
+        slot.requestedAt = now
+        slot.view.visibility = View.VISIBLE
+        container.visibility = View.VISIBLE
+        slot.startIfReady()
+    }
+
+    fun stop(keepPrepared: Boolean = false) {
+        if (!keepPrepared) discardPrepared()
+        val old = active
+        active = null
+        old?.dispose()
+        container.animate().cancel()
+        container.visibility = View.GONE
+        container.alpha = 0f
+    }
+
+    // Identity checks also reject callbacks queued before a rapid browse, stop or renderer loss.
+    @SuppressLint("SetJavaScriptEnabled")
+    private inner class Slot(val id: String) {
+        val createdAt = SystemClock.elapsedRealtime()
+        var requestedAt = createdAt
+        var ready = false
+        var requested = false
+        var started = false
+        var bufferingSince: Long? = null
+        val timeout = Runnable {
+            if (active === this && bufferingSince != null) listener.onTrailerStalled()
+        }
+        val view = WebView(context).apply {
+            visibility = View.INVISIBLE
             setBackgroundColor(Color.BLACK)
             isFocusable = false
             isFocusableInTouchMode = false
@@ -90,84 +126,74 @@ class TrailerPlayer(
             settings.setSupportZoom(false)
             webViewClient = object : WebViewClient() {
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    if (myToken != token || view !== webView) return true
-                    Log.w("NewGen", "Active trailer renderer lost, crashed=${detail.didCrash()}")
-                    webView = null
-                    container.removeView(view)
-                    view.destroy()
-                    listener.onTrailerStalled()
+                    if (prepared === this@Slot) discardPrepared()
+                    else if (active === this@Slot) {
+                        Log.w("NewGen", "Active trailer renderer lost, crashed=${detail.didCrash()}")
+                        listener.onTrailerStalled()
+                    }
                     return true
                 }
             }
             webChromeClient = object : WebChromeClient() {
-                // Hide the grey default video poster.
                 override fun getDefaultVideoPoster() =
                     android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
             }
-            addJavascriptInterface(Bridge(myToken, requestedAt), "NewGen")
+            addJavascriptInterface(Bridge(this@Slot), "NewGen")
         }
-        container.removeAllViews()
-        container.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        container.alpha = 0f
-        container.visibility = View.VISIBLE
-        webView = wv
-        Log.i("NewGen", "Trailer WebView created in ${SystemClock.elapsedRealtime() - requestedAt} ms")
-        wv.loadDataWithBaseURL(ORIGIN + "/", html(id, muted), "text/html", "utf-8", null)
+
+        init {
+            container.addView(view, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+            view.loadDataWithBaseURL(ORIGIN + "/", html(id), "text/html", "utf-8", null)
+        }
+
+        fun startIfReady() {
+            if (active !== this || !ready || requested) return
+            requested = true
+            view.evaluateJavascript("startPreview($muted)", null)
+        }
+
+        fun dispose() {
+            main.removeCallbacks(timeout)
+            container.removeView(view)
+            view.destroy()
+        }
     }
 
-    fun stop() {
-        token++
-        main.removeCallbacks(stallTimeout)
-        bufferingSince = null
-        container.animate().cancel()
-        videoId = null
-        webView?.let { wv ->
-            container.removeView(wv)
-            wv.stopLoading()
-            wv.loadUrl("about:blank")
-            wv.onPause()
-            wv.removeAllViews()
-            wv.destroy()
-        }
-        webView = null
-        container.visibility = View.GONE
-        container.alpha = 0f
-    }
-
-    private inner class Bridge(private val myToken: Int, private val requestedAt: Long) {
-        private var started = false
-
+    private inner class Bridge(private val slot: Slot) {
         @JavascriptInterface
         fun onReady() {
             main.post {
-                if (myToken != token) return@post
-                Log.i("NewGen", "Trailer iframe ready in ${SystemClock.elapsedRealtime() - requestedAt} ms")
-                // An unmute during loading can precede the iframe's initial mute.
-                if (!muted) applyUnmute()
+                if (active !== slot && prepared !== slot) return@post
+                slot.ready = true
+                Log.i("NewGen", "Trailer iframe ready in ${SystemClock.elapsedRealtime() - slot.createdAt} ms")
+                slot.startIfReady()
             }
         }
 
         @JavascriptInterface
         fun onState(state: Int) {
             main.post {
-                if (myToken != token) return@post
-                val now = SystemClock.elapsedRealtime()
-                // A brief PAUSED between two BUFFERING events is not a recovery.
-                if (state == 1 || state == 0) {
-                    bufferingSince?.let { Log.i("NewGen", "Trailer buffering ended after ${now - it} ms, state=$state") }
-                    bufferingSince = null
-                    main.removeCallbacks(stallTimeout)
-                }
+                if (active !== slot || !slot.requested) return@post
+                val now = SystemClock.uptimeMillis()
                 when (state) {
-                    1 -> if (!started) {
-                        started = true
-                        Log.i("NewGen", "Trailer started in ${now - requestedAt} ms")
-                        listener.onTrailerPlaying()
+                    1 -> {
+                        val since = slot.bufferingSince
+                        slot.bufferingSince = null
+                        main.removeCallbacks(slot.timeout)
+                        if (!slot.started) {
+                            slot.started = true
+                            val delay = SystemClock.elapsedRealtime() - slot.requestedAt
+                            Log.i("NewGen", "Trailer started in $delay ms")
+                            listener.onTrailerPlaying(delay)
+                        } else if (since != null) listener.onBufferingChanged(false, now - since)
                     }
-                    // Startup has a separate deadline. Repeated BUFFERING events must not reset this one.
-                    3 -> if (started && bufferingSince == null) {
-                        bufferingSince = now
-                        main.postDelayed(stallTimeout, if (auto) PREVIEW_STALL_MS else MANUAL_STALL_MS)
+                    // A PAUSED in the middle of a stall must not reset its original deadline.
+                    2, 3 -> if (slot.started && slot.bufferingSince == null) {
+                        slot.bufferingSince = now
+                        main.postDelayed(slot.timeout, if (auto) PREVIEW_STALL_MS else MANUAL_STALL_MS)
+                        listener.onBufferingChanged(true, 0)
                     }
                     0 -> listener.onTrailerEnded()
                 }
@@ -177,14 +203,18 @@ class TrailerPlayer(
         @JavascriptInterface
         fun onError(code: Int) {
             main.post {
-                if (myToken != token) return@post
-                Log.w("NewGen", "Trailer error $code")
-                listener.onTrailerError(code)
+                if (prepared === slot) {
+                    discardPrepared()
+                    listener.onPreparationError(slot.id, code)
+                } else if (active === slot) {
+                    Log.w("NewGen", "Trailer error $code")
+                    listener.onTrailerError(code)
+                }
             }
         }
     }
 
-    private fun html(id: String, muted: Boolean) = """
+    private fun html(id: String) = """
 <!DOCTYPE html>
 <html><head>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
@@ -197,20 +227,27 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
 <script>
 var tag=document.createElement('script');tag.src='https://www.youtube.com/iframe_api';
 document.body.appendChild(tag);
-var player, revealed=false, revealTimer;
+var player, begun=false, revealed=false, revealTimer;
 // cc_load_policy alone does not stop auto-captions; unload the module whenever the API changes.
 function noCaptions(){try{player.unloadModule('captions');player.unloadModule('cc');player.setOption('captions','track',{});}catch(x){}}
+function startPreview(muted){
+  if(begun)return;
+  begun=true;
+  try{
+    if(muted){player.mute();}else{player.unMute();player.setVolume(100);}
+    noCaptions();
+    player.playVideo();
+  }catch(x){NewGen.onError(-1);}
+}
 function onYouTubeIframeAPIReady(){
   player=new YT.Player('player',{
     width:'100%',height:'100%',videoId:'$id',
-    // Start once in onReady, after configuring sound.
+    // Initial video only. Native code promotes a ready player before requesting playback.
     playerVars:{autoplay:0,controls:0,disablekb:1,fs:0,rel:0,iv_load_policy:3,
       playsinline:1,cc_load_policy:0,enablejsapi:1,origin:'$ORIGIN'},
     events:{
-      onReady:function(e){
-        try{ if($muted){e.target.mute();}else{e.target.unMute();e.target.setVolume(100);} }catch(x){}
-        NewGen.onReady();
-        noCaptions(); e.target.playVideo();},
+      onReady:function(){NewGen.onReady();},
+      onAutoplayBlocked:function(){NewGen.onError(-2);},
       onApiChange:function(e){noCaptions();},
       onStateChange:function(e){
         clearTimeout(revealTimer);
