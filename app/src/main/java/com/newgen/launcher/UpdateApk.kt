@@ -268,14 +268,19 @@ object UpdateApk {
         if (actual != sha256) throw IOException("Update SHA-256 does not match the release")
     }
 
+    // Fire OS on API 28 only collects archive certificates when GET_SIGNATURES is set.
+    // Still compare the current signers from signingInfo on API 28+, never signing history.
     @Suppress("DEPRECATION")
-    private fun verifyArchive(context: Context, file: File, release: ReleaseCheck.Release) {
-        val manager = context.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
+    internal fun signingFlags(sdk: Int): Int =
+        if (sdk >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
         } else {
             PackageManager.GET_SIGNATURES
         }
+
+    private fun verifyArchive(context: Context, file: File, release: ReleaseCheck.Release) {
+        val manager = context.packageManager
+        val flags = signingFlags(Build.VERSION.SDK_INT)
         val installed = try {
             manager.getPackageInfo(context.packageName, flags)
         } catch (e: PackageManager.NameNotFoundException) {
@@ -312,6 +317,8 @@ object UpdateApk {
         val signers: Set<String>
     )
 
+    internal class SigningError(message: String) : IOException(message)
+
     internal fun verifyIdentity(
         installed: ApkIdentity,
         candidate: ApkIdentity,
@@ -324,8 +331,11 @@ object UpdateApk {
         if (candidate.versionName != tag.removePrefix("v") || candidate.versionCode <= installed.versionCode) {
             throw IOException("Update version does not match the release or is not newer")
         }
-        if (installed.signers.isEmpty() || candidate.signers != installed.signers) {
-            throw IOException("Update signing certificates do not match the installed launcher")
+        if (installed.signers.isEmpty() || candidate.signers.isEmpty()) {
+            throw SigningError("Cannot read signing certificate")
+        }
+        if (candidate.signers != installed.signers) {
+            throw SigningError("Update signer mismatch")
         }
     }
 }

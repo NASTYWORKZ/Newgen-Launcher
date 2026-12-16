@@ -1,5 +1,6 @@
 package com.newgen.launcher
 
+import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -35,6 +36,15 @@ class UpdateApkTest {
         3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     )
     private val cacheName = "newgen-update-${release.sha256}.apk"
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun `Fire OS archive parsing requests certificate collection and current signers`() {
+        assertEquals(PackageManager.GET_SIGNATURES, UpdateApk.signingFlags(27))
+        val both = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+        assertEquals(both, UpdateApk.signingFlags(28))
+        assertEquals(both, UpdateApk.signingFlags(34))
+    }
 
     @Test
     fun `stream accepts the exact length and digest and bounds overlong input`() {

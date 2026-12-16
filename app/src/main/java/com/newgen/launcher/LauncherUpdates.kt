@@ -134,6 +134,7 @@ class LauncherUpdates(private val context: Context, private val scope: Coroutine
                 val release = candidate
                 if (release == null) mutableStatus.value = Status("Check failed · Retry")
                 else if (ready != null) displayCandidate(release)
+                else if (e is UpdateApk.SigningError) mutableStatus.value = Status("${e.message} · Retry", release.tag)
                 else mutableStatus.value = Status("Retry download", release.tag)
             }
         }
