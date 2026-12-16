@@ -31,6 +31,45 @@ class TitleTest {
 
     // trailerOf
 
+    @Test fun alternateTrailersAreValidDistinctAndBounded() {
+        val json = title().toJson().put("trailerStreams", org.json.JSONArray("""[
+            {"ytId":"AAAAAAAAAAA"},{"ytId":"AAAAAAAAAAA"},{"ytId":"bad"},
+            {"ytId":"BBBBBBBBBBB","type":"Interview"},{"ytId":"CCCCCCCCCCC"}
+        ]""")).put("trailers", org.json.JSONArray("""[
+            {"type":"Clip","source":"DDDDDDDDDDD"},{"type":"Trailer","source":"EEEEEEEEEEE"},
+            {"type":"Trailer","source":"FFFFFFFFFFF"}
+        ]"""))
+        val item = Title.fromCinemeta(json, "movie")!!
+        assertEquals("AAAAAAAAAAA", item.trailer)
+        assertEquals(listOf("CCCCCCCCCCC", "EEEEEEEEEEE"), item.alternateTrailers)
+        assertEquals(item, Title.fromCache(item.toJson()))
+        val old = item.toJson().apply { remove("alternateTrailers") }
+        assertEquals(emptyList<String>(), Title.fromCache(old).alternateTrailers)
+    }
+
+    @Test fun failedVideosFallBackOnceEachThenDisappear() {
+        val videos = TrailerAvailability()
+        val item = title(trailer = "AAAAAAAAAAA").copy(alternateTrailers = listOf("BBBBBBBBBBB", "CCCCCCCCCCC"))
+        for (id in listOf("AAAAAAAAAAA", "BBBBBBBBBBB", "CCCCCCCCCCC")) {
+            assertEquals(id, videos.forTitle(item))
+            videos.failed(id)
+        }
+        assertNull(videos.forTitle(item))
+    }
+
+    @Test fun automaticFullscreenSkipsMissingAndFailedVideosAndWraps() {
+        val videos = TrailerAvailability()
+        val items = listOf(title(trailer = "AAAAAAAAAAA"), title(), title(trailer = "BBBBBBBBBBB"),
+            title(trailer = "AAAAAAAAAAA"), title(trailer = "CCCCCCCCCCC"))
+        videos.failed("BBBBBBBBBBB")
+        assertEquals(4, videos.nextIndex(items, 0, preferVideo = true))
+        assertEquals(0, videos.nextIndex(items, 4, preferVideo = true))
+        assertEquals(1, videos.nextIndex(items, 0, preferVideo = false))
+        videos.stoppedPreview = "CCCCCCCCCCC"
+        assertEquals(1, videos.nextIndex(items, 0, preferVideo = true))
+        assertEquals(0, videos.nextIndex(listOf(title()), 0, preferVideo = true))
+    }
+
     @Test
     fun `trailerOf takes the ytId from trailerStreams`() {
         assertEquals("dQw4w9WgXcQ", trailerIdOf("""{"trailerStreams":[{"ytId":"dQw4w9WgXcQ"}]}"""))

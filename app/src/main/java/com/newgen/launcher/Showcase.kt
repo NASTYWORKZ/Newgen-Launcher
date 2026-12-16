@@ -43,6 +43,7 @@ data class Title(
     val trailer: String?,
     val logo: String? = null,
     val runtime: String = "",
+    val alternateTrailers: List<String> = emptyList(),
 ) {
     val isSeries get() = type == "series"
 
@@ -60,22 +61,29 @@ data class Title(
         put("background", background); put("year", year); put("rating", rating)
         put("description", description); put("genres", JSONArray(genres)); put("trailer", trailer ?: "")
         put("logo", logo ?: ""); put("runtime", runtime)
+        put("alternateTrailers", JSONArray(alternateTrailers))
     }
 
     companion object {
-        fun fromCache(o: JSONObject) = Title(
-            id = o.getString("id"),
-            type = o.optString("type"),
-            name = o.optString("name"),
-            background = o.getString("background"),
-            year = o.optString("year"),
-            rating = o.optString("rating"),
-            description = o.optString("description"),
-            genres = o.optJSONArray("genres").strings(),
-            trailer = o.optString("trailer").takeIf(YT_ID::matches),
-            logo = o.optString("logo").ifBlank { null },
-            runtime = o.optString("runtime"),
-        )
+        fun fromCache(o: JSONObject): Title {
+            val trailer = o.optString("trailer").takeIf(YT_ID::matches)
+            val alternates = o.optJSONArray("alternateTrailers").strings()
+                .filter { it != trailer && YT_ID.matches(it) }.distinct().take(2)
+            return Title(
+                id = o.getString("id"),
+                type = o.optString("type"),
+                name = o.optString("name"),
+                background = o.getString("background"),
+                year = o.optString("year"),
+                rating = o.optString("rating"),
+                description = o.optString("description"),
+                genres = o.optJSONArray("genres").strings(),
+                trailer = trailer,
+                logo = o.optString("logo").ifBlank { null },
+                runtime = o.optString("runtime"),
+                alternateTrailers = alternates,
+            )
+        }
 
         fun fromCinemeta(o: JSONObject, fallbackType: String): Title? {
             val id = o.optString("imdb_id").ifBlank { o.optString("id") }
@@ -83,6 +91,7 @@ data class Title(
             val name = o.optString("name").ifBlank { return null }
             val background = o.optString("background").ifBlank { return null }
             val genres = o.optJSONArray("genres").strings().ifEmpty { o.optJSONArray("genre").strings() }
+            val videos = trailerIds(o)
             return Title(
                 id = id,
                 type = o.optString("type").ifBlank { fallbackType },
@@ -92,31 +101,37 @@ data class Title(
                 rating = o.optString("imdbRating").trim(),
                 description = o.optString("description").trim(),
                 genres = genres,
-                trailer = trailerOf(o),
+                trailer = videos.firstOrNull(),
                 logo = o.optString("logo").ifBlank { null },
                 runtime = o.optString("runtime").trim(),
+                alternateTrailers = videos.drop(1),
             )
         }
 
-        fun trailerOf(o: JSONObject): String? {
-            o.optJSONArray("trailerStreams")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val yt = arr.optJSONObject(i)?.optString("ytId").orEmpty()
-                    if (YT_ID.matches(yt)) return yt
-                }
+        fun trailerOf(o: JSONObject): String? = trailerIds(o).firstOrNull()
+
+        /** Preserve the primary selection. Only trailer streams and actual trailers can be backups. */
+        internal fun trailerIds(o: JSONObject): List<String> {
+            val ids = linkedSetOf<String>()
+            val streams = o.optJSONArray("trailerStreams")
+            for (i in 0 until (streams?.length() ?: 0)) {
+                val stream = streams?.optJSONObject(i) ?: continue
+                val id = stream.optString("ytId")
+                val type = stream.optString("type")
+                if (YT_ID.matches(id) && (ids.isEmpty() || type.isBlank() || type.equals("Trailer", true))) ids += id
+                if (ids.size == 3) return ids.toList()
             }
-            o.optJSONArray("trailers")?.let { arr ->
-                var any: String? = null
-                for (i in 0 until arr.length()) {
-                    val t = arr.optJSONObject(i) ?: continue
-                    val src = t.optString("source")
-                    if (!YT_ID.matches(src)) continue
-                    if (t.optString("type").equals("Trailer", true)) return src
-                    if (any == null) any = src
-                }
-                if (any != null) return any
+            val trailers = o.optJSONArray("trailers")
+            var fallback: String? = null
+            for (i in 0 until (trailers?.length() ?: 0)) {
+                val item = trailers?.optJSONObject(i) ?: continue
+                val id = item.optString("source")
+                if (!YT_ID.matches(id)) continue
+                if (fallback == null) fallback = id
+                if (item.optString("type").equals("Trailer", true)) ids += id
+                if (ids.size == 3) break
             }
-            return null
+            return if (ids.isEmpty()) listOfNotNull(fallback) else ids.toList()
         }
 
         /** A YouTube video id. Anything else from the catalogue is dropped: the id is written into the player page. */
@@ -160,8 +175,10 @@ class ShowcaseRepository internal constructor(
                 if (titles.none { it.trailer == null }) return@withContext titles
                 val cached = readCache(cache).associateBy { it.type to it.id }
                 titles.map { title ->
-                    val trailer = cached[title.type to title.id]?.trailer
-                    if (title.trailer == null && trailer != null) title.copy(trailer = trailer) else title
+                    val previous = cached[title.type to title.id]
+                    if (title.trailer == null && previous?.trailer != null) {
+                        title.copy(trailer = previous.trailer, alternateTrailers = previous.alternateTrailers)
+                    } else title
                 }
             }
             if (initial.isEmpty()) return initial
@@ -301,7 +318,8 @@ class ShowcaseRepository internal constructor(
 
     private suspend fun withMetaTrailer(t: Title): Title {
         val meta = metadata(t.type, t.id) ?: return t
-        return t.copy(trailer = Title.trailerOf(meta))
+        val videos = Title.trailerIds(meta)
+        return t.copy(trailer = videos.firstOrNull(), alternateTrailers = videos.drop(1))
     }
 
     private suspend fun <T> attempt(message: String? = null, block: suspend () -> T): Result<T> {

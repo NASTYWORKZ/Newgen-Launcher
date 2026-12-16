@@ -1,7 +1,5 @@
 package com.newgen.launcher
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.annotation.SuppressLint
@@ -20,6 +18,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
@@ -134,6 +133,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private lateinit var kenBurnsA: ObjectAnimator
     private lateinit var kenBurnsB: ObjectAnimator
     private lateinit var rotationAnim: ObjectAnimator
+    private val rotation = ShowcaseRotation()
+    private var resumed = false
     private var logoToken = 0
     private var logoRequest: coil.request.Disposable? = null
     private var logoJob: Job? = null
@@ -181,7 +182,10 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private val fadeUiRunnable = Runnable { fadeUi() }
     private val idleRunnable = Runnable { tryEnterAmbient() }
     private val autoplayRunnable = Runnable { tryAutoplay() }
-    private val autoplayTimeout = Runnable { if (trailer.isActive && trailer.auto) step(1) }
+    private val autoplayTimeout = Runnable { if (autoplayTrailer && !ambient) advancePreview() }
+    private val rotateTitle = Runnable {
+        if (rotationMode() != ShowcaseRotation.Mode.PAUSED) step(nextIndex() - index)
+    }
 
     // A trailer that never starts must not stall rotation (autoplay) or leave the screen stuck on STOP (clicked).
     private val autoplayStartTimeout = Runnable { if (trailer.isActive) onTrailerError(-1) }
@@ -273,19 +277,24 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         updates.schedule(settings.autoUpdates, foreground = true)
         networkStatus.show(settings.network)
         nowPlayingController.start()
-        updateRotation()
-        scheduleAutoplay()
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         exitAmbient(animate = false)
         playEntrance()
         resetIdle()
+        updateRotation()
+        scheduleAutoplay()
     }
 
     override fun onPause() {
+        resumed = false
         handler.removeCallbacks(idleRunnable)
+        handler.removeCallbacks(autoplayRunnable)
+        stopTrailer()
+        updateRotation()
         super.onPause()
     }
 
@@ -401,14 +410,6 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         kenBurnsB = kenBurnsFor(backdropB)
         rotationAnim = ObjectAnimator.ofFloat(rotationFill, View.SCALE_X, 0f, 1f).apply {
             interpolator = linear
-            addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationStart(animation: Animator) { cancelled = false }
-                override fun onAnimationCancel(animation: Animator) { cancelled = true }
-                override fun onAnimationEnd(animation: Animator) {
-                    if (!cancelled) handler.post { step(1) }
-                }
-            })
         }
     }
 
@@ -593,13 +594,15 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun resetIdle() {
         handler.removeCallbacks(idleRunnable)
-        if (started && settings.idleSec > 0) handler.postDelayed(idleRunnable, settings.idleSec * 1000L)
+        if (resumed && settings.idleSec > 0 && !ambient) handler.postDelayed(idleRunnable, settings.idleSec * 1000L)
     }
 
     private fun tryEnterAmbient() {
-        if (!started) return // not on screen; onResume restarts the idle timer
-        val busy = !started || drawerOpen || menu != null || settingsPopup != null || manualTrailer || titles.isEmpty()
-        if (busy || ambient) { resetIdle(); return }
+        if (!resumed || ambient) return
+        if (drawerOpen || menu != null || settingsPopup != null || manualTrailer || titles.isEmpty()) {
+            resetIdle()
+            return
+        }
         enterAmbient(showDesc = true) // idle screensaver: same fullscreen hero as Up, titles keep rotating
     }
 
@@ -608,11 +611,15 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         findViewById<View>(R.id.updateNotice).isVisible = false
         ambientDesc = showDesc
         ambientByUser = byUser
+        handler.removeCallbacks(idleRunnable)
+        handler.removeCallbacks(autoplayTimeout)
+        if (!trailer.isActive) scheduleAutoplay()
         row.animate().alpha(0f).translationY(24 * dp).setDuration(motion(AMBIENT_MS)).setStartDelay(0).setInterpolator(easeInOut).start()
         descView.fadeTo(if (showDesc) 1f else 0f, AMBIENT_MS).start()
         pills.fadeTo(0f, AMBIENT_MS).start()
         retargetAmbientInfo(AMBIENT_MOVE_MS)
         updateMusicMode()
+        restartRotation()
     }
 
     /** Logo + meta lines slide to the bottom-left margin at 80% scale. */
@@ -640,6 +647,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         infoBlock.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
             .setDuration(motion(d)).setStartDelay(0).setInterpolator(easeOut).start()
         resetIdle()
+        restartRotation()
+        if (autoplayTrailer) handler.postDelayed(autoplayTimeout, AUTOPLAY_MAX_MS)
         scheduleUiFade() // a clicked trailer drops back to the logo view after a while
     }
 
@@ -650,6 +659,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun setMusicMode(on: Boolean, animate: Boolean) {
         if (on == musicMode) return
         musicMode = on
+        updateRotation()
         val d = if (animate) 900L else 0L
         if (on) {
             musicBg.setImageBitmap(npBlurBitmap) // a blur still being made is set by setArt
@@ -728,7 +738,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 titles = list.toMutableList().apply { add(index, current) }
             }
             updateTrailerButton()
-            if (current?.trailer != titles[index].trailer && availableTrailer() != null) scheduleAutoplay()
+            if (trailerAvailability.forTitle(current) != availableTrailer()) scheduleAutoplay()
             if (titles.size == 1) restartRotation() else updateRotation()
         }
     }
@@ -741,12 +751,17 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         restartRotation()
     }
 
-    // Rotation is driven by the indicator animation: when the line fills, the next title shows.
+    private fun nextIndex() = trailerAvailability.nextIndex(
+        titles, index, preferVideo = ambient && settings.autoplayTrailers && !npPlaying,
+    )
 
-    private fun rotationShouldRun(): Boolean {
-        val pillsFocused = currentFocus === btnOpen || currentFocus === btnTrailer
-        return started && titles.size > 1 && !trailer.isActive && !pillsFocused && !drawerOpen && settingsPopup == null
-    }
+    private fun rotationMode() = ShowcaseRotation.mode(
+        visible = resumed && titles.size > 1 && !drawerOpen && settingsPopup == null && menu == null && !musicMode,
+        fullscreen = ambient,
+        manual = manualTrailer,
+        preview = autoplayTrailer,
+        controlsFocused = currentFocus === btnOpen || currentFocus === btnTrailer,
+    )
 
     /**
      * Animator durations are multiplied by the system animator scale (0.5 on this Shield). Rotation and Ken Burns
@@ -757,24 +772,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         return if (scale > 0f) (ms / scale).toLong() else null
     }
 
-    // Fallback when animator scale is 0: plain timer, no indicator.
-    private val rotationFallback = Runnable { step(1) }
-
-    private fun restartRotation() {
-        rotationAnim.cancel()
-        handler.removeCallbacks(rotationFallback)
-        rotationFill.scaleX = 0f
-        val duration = wallClock(settings.intervalSec * 1000L)
-        updateActionHint()
-        if (titles.size <= 1) return
-        if (duration == null) {
-            if (rotationShouldRun()) handler.postDelayed(rotationFallback, settings.intervalSec * 1000L)
-            return
-        }
-        rotationAnim.duration = duration
-        rotationAnim.start()
-        if (!rotationShouldRun()) rotationAnim.pause()
-    }
+    private fun restartRotation() = updateRotation(restart = true)
 
     // From an app, the first Up selects Open and the second enters fullscreen.
     private fun updateActionHint() {
@@ -784,24 +782,30 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (fullscreenHint.isVisible) {
             fullscreenHint.setText(if (focused) R.string.fullscreen_hint else R.string.fullscreen_twice)
         }
-        rotationIndicator.isVisible = !focused && !trailer.isActive && titles.size > 1 && wallClock(1000L) != null
+        rotationIndicator.isVisible = !ambient && !focused && !trailer.isActive && titles.size > 1 && wallClock(1000L) != null
     }
 
-    private fun updateRotation() {
+    private fun updateRotation(restart: Boolean = false) {
         if (!::rotationAnim.isInitialized) return
         updateActionHint()
-        if (wallClock(1000L) == null) {
-            handler.removeCallbacks(rotationFallback)
-            if (rotationShouldRun()) handler.postDelayed(rotationFallback, settings.intervalSec * 1000L)
-            return
-        }
-        if (!rotationAnim.isStarted) {
-            if (titles.size > 1) restartRotation()
-            return
-        }
-        val run = rotationShouldRun()
-        if (run && rotationAnim.isPaused) rotationAnim.resume()
-        else if (!run && !rotationAnim.isPaused) rotationAnim.pause()
+        val mode = rotationMode()
+        val now = SystemClock.uptimeMillis()
+        val interval = settings.intervalSec * 1000L
+        val previous = rotation.deadline
+        rotation.update(now, interval, mode, restart)
+        if (!restart && previous == rotation.deadline) return
+        handler.removeCallbacks(rotateTitle)
+        rotationAnim.cancel()
+        if (restart) rotationFill.scaleX = 0f
+        val deadline = rotation.deadline ?: return
+        handler.postAtTime(rotateTitle, deadline)
+        // Only draw progress when visible. Fullscreen and disabled animations use the same deadline.
+        if (mode != ShowcaseRotation.Mode.HOME) return
+        val remaining = (deadline - now).coerceIn(0L, interval)
+        val duration = wallClock(remaining) ?: return
+        rotationAnim.setFloatValues(1f - remaining.toFloat() / interval, 1f)
+        rotationAnim.duration = duration
+        rotationAnim.start()
     }
 
     private fun showTitle(first: Boolean) {
@@ -809,7 +813,6 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         // Don't leave the previous title's action clickable during the artwork transition.
         updateTrailerButton()
         loadBackdrop(t.background)
-        handler.removeCallbacks(autoplayRunnable)
         scheduleAutoplay()
         val parts = listOf(titleBox, metadata, descView)
         if (first) {
@@ -835,7 +838,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             }, motion(OUT_MS) + 10)
         }
         // Preload the next backdrop + logo so the crossfade is instant.
-        titles.getOrNull((index + 1) % titles.size)?.let {
+        titles.getOrNull(nextIndex())?.let {
             imageLoader.enqueue(ImageRequest.Builder(this).data(it.background).allowHardware(false).build())
             it.logo?.let { url -> imageLoader.enqueue(ImageRequest.Builder(this).data(url).allowHardware(false).build()) }
         }
@@ -909,7 +912,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         }
     }
 
-    private fun availableTrailer() = trailerAvailability.playable(titles.getOrNull(index)?.trailer)
+    private fun availableTrailer() = trailerAvailability.forTitle(titles.getOrNull(index))
 
     private fun updateTrailerButton() {
         val video = availableTrailer()
@@ -1001,36 +1004,40 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     // region trailer
 
     private fun startTrailer() {
+        if (!resumed) return
         val id = availableTrailer() ?: return
-        handler.removeCallbacks(autoplayRunnable)
-        trailer.play(id)
-        handler.removeCallbacks(autoplayStartTimeout)
-        handler.postDelayed(autoplayStartTimeout, AUTOPLAY_START_TIMEOUT_MS)
-        updateTrailerButton()
-        updateRotation()
-        updateGlow()
+        playTrailer(id, auto = false)
     }
 
     private fun scheduleAutoplay() {
         handler.removeCallbacks(autoplayRunnable)
-        if (settings.autoplayTrailers) handler.postDelayed(autoplayRunnable, AUTOPLAY_DELAY_MS)
+        if (!canAutoplay()) return
+        // Let held D-pad presses settle without building a WebView for every title passed.
+        handler.postDelayed(autoplayRunnable, if (ambient) FULLSCREEN_DELAY_MS else AUTOPLAY_DELAY_MS)
     }
 
-    /** Autoplay after a title has been on screen for a few seconds. Never while music plays. */
+    private fun canAutoplay() = resumed && settings.autoplayTrailers && !trailer.isActive &&
+        !npPlaying && !drawerOpen && menu == null && settingsPopup == null
+
     private fun tryAutoplay() {
-        if (!settings.autoplayTrailers || trailer.isActive) return
+        if (!canAutoplay()) return
         val id = availableTrailer() ?: return
         if (id == trailerAvailability.stoppedPreview) return
-        if (!started || drawerOpen || menu != null || settingsPopup != null || npPlaying) {
-            scheduleAutoplay() // try again shortly
-            return
-        }
-        trailer.play(id, muted = !settings.autoplaySound, auto = true)
-        updateTrailerButton()
+        // Don't load another iframe at the very end of the current title's slot.
+        if (ambient && rotation.deadline?.let { it - SystemClock.uptimeMillis() < 3_000L } == true) return
+        playTrailer(id, auto = true)
+    }
+
+    private fun playTrailer(id: String, auto: Boolean) {
+        handler.removeCallbacks(autoplayRunnable)
         handler.removeCallbacks(autoplayTimeout)
-        handler.postDelayed(autoplayTimeout, AUTOPLAY_MAX_MS)
         handler.removeCallbacks(autoplayStartTimeout)
-        handler.postDelayed(autoplayStartTimeout, AUTOPLAY_START_TIMEOUT_MS)
+        handler.removeCallbacks(fadeUiRunnable)
+        trailer.play(id, muted = auto && !settings.autoplaySound, auto = auto)
+        if (auto && !ambient) handler.postDelayed(autoplayTimeout, AUTOPLAY_MAX_MS)
+        val timeout = if (auto && ambient) FULLSCREEN_START_TIMEOUT_MS else AUTOPLAY_START_TIMEOUT_MS
+        handler.postDelayed(autoplayStartTimeout, timeout)
+        updateTrailerButton()
         updateRotation()
         updateGlow()
     }
@@ -1053,8 +1060,23 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (!trailer.auto) scheduleUiFade()
     }
 
+    private fun advancePreview() {
+        if (titles.size > 1) step(nextIndex() - index) else stopTrailer()
+    }
+
     override fun onTrailerEnded() {
-        if (trailer.auto) step(1) else finishManualTrailer()
+        if (trailer.auto) advancePreview() else finishManualTrailer()
+    }
+
+    override fun onTrailerStalled() {
+        // A stalled stream may be playable later. Don't mark its video ID as unavailable.
+        if (autoplayTrailer) {
+            advancePreview()
+        } else if (manualTrailer) {
+            trailerAvailability.stoppedPreview = trailer.videoId
+            finishManualTrailer()
+            toast("Trailer interrupted. Try again.")
+        }
     }
 
     private fun finishManualTrailer() {
@@ -1066,7 +1088,12 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     override fun onTrailerError(code: Int) {
         val id = trailer.videoId ?: return
         trailerAvailability.failed(id)
-        if (trailer.auto) stopTrailer() else {
+        val preview = trailer.auto
+        stopTrailer()
+        // A rejected embed can have another trailer in the same catalogue entry.
+        if (availableTrailer() != null) {
+            if (preview) scheduleAutoplay() else startTrailer()
+        } else if (!preview) {
             finishManualTrailer()
             Toast.makeText(this, "Trailer unavailable", Toast.LENGTH_SHORT).show()
         }
@@ -1248,7 +1275,12 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         popup.isOutsideTouchable = true
         popup.elevation = 24 * dp
         popup.animationStyle = android.R.style.Animation_Dialog
-        popup.setOnDismissListener { if (menu === popup) menu = null; resetIdle() }
+        popup.setOnDismissListener {
+            if (menu === popup) menu = null
+            resetIdle()
+            updateRotation()
+            scheduleAutoplay()
+        }
 
         box.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
         val w = box.measuredWidth
@@ -1262,6 +1294,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (y < margin) y = loc[1] + card.height + gap
         y = y.coerceIn(margin, maxOf(margin, root.height - h - margin))
         menu = popup
+        if (autoplayTrailer) stopTrailer()
+        updateRotation()
         popup.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
         box.getChildAt(0)?.requestFocus()
     }
@@ -1434,7 +1468,10 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         val wasPlaying = npPlaying
         npPlaying = info.playing
         if (npPlaying && !wasPlaying && autoplayTrailer) stopTrailer()
-        if (npPlaying != wasPlaying) updateTrailerButton()
+        if (npPlaying != wasPlaying) {
+            updateTrailerButton()
+            if (!npPlaying) scheduleAutoplay()
+        }
 
         val key = "${info.title}|${info.artist}|${info.artUri}|${info.artBitmap?.let(::artFingerprint)}"
         if (key != npArtKey) {
@@ -1548,6 +1585,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         private const val AMBIENT_MOVE_MS = 900L
         private const val AMBIENT_SCALE = 0.8f
         private const val AUTOPLAY_DELAY_MS = 4_000L
+        private const val FULLSCREEN_DELAY_MS = 400L
+        private const val FULLSCREEN_START_TIMEOUT_MS = 8_000L
         private const val AUTOPLAY_MAX_MS = 60_000L
         private const val AUTOPLAY_START_TIMEOUT_MS = 15_000L
 

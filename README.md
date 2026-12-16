@@ -11,7 +11,7 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 **Home screen**
 - Full-screen backdrops that slowly drift and crossfade between titles
 - Title logo, genres, year, runtime and IMDb rating, laid out like Nuvio's hero
-- A thin line by the buttons shows when the next title is due
+- A thin line inside **Open in Nuvio** shows when the next title is due
 - Clock and date in the corner
 
 **Apps**
@@ -23,10 +23,10 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 
 **Movies and shows**
 - Press Up from the apps to focus **Open in Nuvio**. OK opens the title's details. Press Up again to hide the controls and browse fullscreen with Left and Right.
-- With **Autoplay with sound**, available trailers start after about four seconds. Left and Right on **Open in Nuvio** switch titles directly. Back stops a preview and restores the **Trailer** action for replay.
+- With **Autoplay with sound**, NewGen requests a trailer after four seconds on Home and after 0.4 seconds in fullscreen. Actual playback depends on YouTube and the connection. Left and Right on **Open in Nuvio** switch titles directly. Back stops a preview and restores the **Trailer** action for replay.
 - Manual mode keeps **Trailer**. Muted previews offer **Unmute**. A manually started trailer has a **Stop** action.
-- If a trailer fails or times out, NewGen hides its button and skips that video for the rest of the launcher session. A replacement video can still play.
-- A thin line inside **Open in Nuvio** tracks the time until the next title. During autoplay the Up hint changes as you move from an app to the title controls.
+- If a video fails to start, NewGen can try up to two other trailers already supplied for the title. When none are available the Trailer button disappears. Failed videos are skipped for the rest of the launcher session.
+- After playback starts, a preview stuck buffering for five seconds advances to the next title. A trailer you started yourself gets 15 seconds to recover, then you can retry it.
 - Trailer playback starts once the sound mode is set. The artwork fades into the trailer after playback stabilises. YouTube controls its own branding and may still display a title or playback icons.
 
 **Music**
@@ -34,7 +34,8 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 - After the idle timeout (30 seconds by default), the screen switches to a music view: blurred album art, a large cover and progress
 
 **Ambient mode**
-- After the idle timeout, the app row fades away, leaving the artwork, title and clock. Any button brings everything back.
+- After the idle timeout, the app row fades away. The screensaver and **Up twice** use the same **Change every** interval, including during autoplay. At 15 seconds the title changes every 15 seconds, including loading time. A preview that ends or stalls can move on sooner.
+- With autoplay enabled, automatic fullscreen rotation prefers titles with a different available video. When none are available it keeps rotating artwork. Left and Right after **Up twice** still browse all titles and restart the interval. Manually started trailers can play to the end.
 
 **Settings** (the gear tile at the end of the row)
 
@@ -45,7 +46,7 @@ Settings opens on the right. Use Up and Down to move between options and Left an
 | Show | Movies & TV, Movies only, TV only |
 | List | Popular, New, Featured, Top rated all time |
 | Genre | Any, or one of the catalogue's genres |
-| Change every | 10s, 15s, 30s, 60s |
+| Change every | 10s, 15s, 30s, 60s. Controls artwork rotation and fullscreen previews. |
 | Trailers | Manual, Autoplay muted, Autoplay with sound |
 | When music plays | Music view, Keep movies |
 | Screensaver | Off, 15s, 30s, 1, 2, 5 or 10 minutes. Off still allows manual fullscreen with Up. |

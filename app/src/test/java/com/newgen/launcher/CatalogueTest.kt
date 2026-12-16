@@ -24,6 +24,23 @@ class CatalogueTest {
 
     private val movies = ShowcaseSettings(show = ShowcaseSettings.Show.MOVIES)
 
+    @Test fun metadataAlternatesSurviveCacheRefreshWithoutExtraRequests() = runBlocking {
+        val requests = AtomicInteger()
+        val meta = title("tt1", TRAILER)
+        meta.getJSONArray("trailerStreams").put(JSONObject().put("ytId", "BBBBBBBBBBB"))
+        val repository = ShowcaseRepository(cache.root, request = { url ->
+            if ("/catalog/" in url) catalogue(title("tt1")) else {
+                requests.incrementAndGet()
+                metadata(meta)
+            }
+        })
+        val first = repository.fetch(movies).single()
+        assertEquals(listOf("BBBBBBBBBBB"), first.alternateTrailers)
+        assertEquals(first, repository.loadCache(movies).single())
+        assertEquals(first, repository.fetch(movies).single())
+        assertEquals(1, requests.get())
+    }
+
     @Test
     fun initialDeliveryWaitsForCallbackBeforeStartingTrailerLookups() = runBlocking {
         val enteredCallback = CompletableDeferred<List<Title>>()

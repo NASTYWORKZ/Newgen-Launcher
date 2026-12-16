@@ -5,10 +5,12 @@ import android.content.Context
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -26,11 +28,20 @@ class TrailerPlayer(
 ) {
     interface Listener {
         fun onTrailerPlaying()
+        fun onTrailerStalled()
         fun onTrailerEnded()
         fun onTrailerError(code: Int)
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private var bufferingSince: Long? = null
+    private val stallTimeout = Runnable {
+        val since = bufferingSince
+        if (since != null && isActive) {
+            Log.w("NewGen", "Trailer stalled for ${SystemClock.elapsedRealtime() - since} ms")
+            listener.onTrailerStalled()
+        }
+    }
     private var webView: WebView? = null
     private var token = 0
     var videoId: String? = null
@@ -49,6 +60,10 @@ class TrailerPlayer(
     fun unmute() {
         muted = false
         auto = false
+        if (bufferingSince != null) {
+            main.removeCallbacks(stallTimeout)
+            main.postDelayed(stallTimeout, MANUAL_STALL_MS)
+        }
         applyUnmute()
     }
 
@@ -59,6 +74,7 @@ class TrailerPlayer(
     @SuppressLint("SetJavaScriptEnabled")
     fun play(id: String, muted: Boolean = false, auto: Boolean = muted) {
         stop()
+        val requestedAt = SystemClock.elapsedRealtime()
         videoId = id
         this.muted = muted
         this.auto = auto
@@ -72,24 +88,37 @@ class TrailerPlayer(
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.setSupportZoom(false)
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (myToken != token || view !== webView) return true
+                    Log.w("NewGen", "Active trailer renderer lost, crashed=${detail.didCrash()}")
+                    webView = null
+                    container.removeView(view)
+                    view.destroy()
+                    listener.onTrailerStalled()
+                    return true
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 // Hide the grey default video poster.
                 override fun getDefaultVideoPoster() =
                     android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
             }
-            addJavascriptInterface(Bridge(myToken), "NewGen")
+            addJavascriptInterface(Bridge(myToken, requestedAt), "NewGen")
         }
         container.removeAllViews()
         container.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         container.alpha = 0f
         container.visibility = View.VISIBLE
-        wv.loadDataWithBaseURL(ORIGIN + "/", html(id, muted), "text/html", "utf-8", null)
         webView = wv
+        Log.i("NewGen", "Trailer WebView created in ${SystemClock.elapsedRealtime() - requestedAt} ms")
+        wv.loadDataWithBaseURL(ORIGIN + "/", html(id, muted), "text/html", "utf-8", null)
     }
 
     fun stop() {
         token++
+        main.removeCallbacks(stallTimeout)
+        bufferingSince = null
         container.animate().cancel()
         videoId = null
         webView?.let { wv ->
@@ -105,12 +134,16 @@ class TrailerPlayer(
         container.alpha = 0f
     }
 
-    private inner class Bridge(private val myToken: Int) {
+    private inner class Bridge(private val myToken: Int, private val requestedAt: Long) {
+        private var started = false
+
         @JavascriptInterface
         fun onReady() {
             main.post {
+                if (myToken != token) return@post
+                Log.i("NewGen", "Trailer iframe ready in ${SystemClock.elapsedRealtime() - requestedAt} ms")
                 // An unmute during loading can precede the iframe's initial mute.
-                if (myToken == token && !muted) applyUnmute()
+                if (!muted) applyUnmute()
             }
         }
 
@@ -118,8 +151,24 @@ class TrailerPlayer(
         fun onState(state: Int) {
             main.post {
                 if (myToken != token) return@post
+                val now = SystemClock.elapsedRealtime()
+                // A brief PAUSED between two BUFFERING events is not a recovery.
+                if (state == 1 || state == 0) {
+                    bufferingSince?.let { Log.i("NewGen", "Trailer buffering ended after ${now - it} ms, state=$state") }
+                    bufferingSince = null
+                    main.removeCallbacks(stallTimeout)
+                }
                 when (state) {
-                    1 -> listener.onTrailerPlaying()
+                    1 -> if (!started) {
+                        started = true
+                        Log.i("NewGen", "Trailer started in ${now - requestedAt} ms")
+                        listener.onTrailerPlaying()
+                    }
+                    // Startup has a separate deadline. Repeated BUFFERING events must not reset this one.
+                    3 -> if (started && bufferingSince == null) {
+                        bufferingSince = now
+                        main.postDelayed(stallTimeout, if (auto) PREVIEW_STALL_MS else MANUAL_STALL_MS)
+                    }
                     0 -> listener.onTrailerEnded()
                 }
             }
@@ -127,8 +176,11 @@ class TrailerPlayer(
 
         @JavascriptInterface
         fun onError(code: Int) {
-            Log.w("NewGen", "Trailer error $code")
-            main.post { if (myToken == token) listener.onTrailerError(code) }
+            main.post {
+                if (myToken != token) return@post
+                Log.w("NewGen", "Trailer error $code")
+                listener.onTrailerError(code)
+            }
         }
     }
 
@@ -165,7 +217,8 @@ function onYouTubeIframeAPIReady(){
         if(e.data!==1){NewGen.onState(e.data);return;}
         noCaptions();
         // An initial PLAYING can immediately switch back to BUFFERING on a cold WebView.
-        if(!revealed) revealTimer=setTimeout(function(){
+        if(revealed){NewGen.onState(1);return;}
+        revealTimer=setTimeout(function(){
           revealed=true;
           NewGen.onState(1);
         },150);
@@ -178,6 +231,8 @@ function onYouTubeIframeAPIReady(){
 """.trimIndent()
 
     companion object {
+        private const val PREVIEW_STALL_MS = 5_000L
+        private const val MANUAL_STALL_MS = 15_000L
         const val ORIGIN = "https://com.newgen.launcher"
     }
 }
