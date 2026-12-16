@@ -25,6 +25,7 @@ Your favourite apps sit in one row along the bottom. Behind them, trending movie
 - Press Up from the apps to focus **Open in Nuvio**. OK opens the title's details. Press Up again to hide the controls and browse fullscreen with Left and Right.
 - With **Autoplay with sound**, available trailers start after about four seconds. Left and Right on **Open in Nuvio** switch titles directly. Back stops a preview and restores the **Trailer** action for replay.
 - Manual mode keeps **Trailer**. Muted previews offer **Unmute**. A manually started trailer has a **Stop** action.
+- If a trailer fails or times out, NewGen hides its button and skips that video for the rest of the launcher session. A replacement video can still play.
 - A thin line inside **Open in Nuvio** tracks the time until the next title. During autoplay the Up hint changes as you move from an app to the title controls.
 - Trailer playback starts once the sound mode is set. The artwork fades into the trailer after playback stabilises. YouTube controls its own branding and may still display a title or playback icons.
 

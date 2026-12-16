@@ -139,7 +139,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private var logoJob: Job? = null
     private var loadJob: Job? = null
     private var settings = ShowcaseSettings()
-    private var autoplaySkipId: String? = null
+    private val trailerAvailability = TrailerAvailability()
 
     // apps state
     private var allApps: List<AppEntry> = emptyList()
@@ -184,14 +184,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private val autoplayTimeout = Runnable { if (trailer.isActive && trailer.auto) step(1) }
 
     // A trailer that never starts must not stall rotation (autoplay) or leave the screen stuck on STOP (clicked).
-    private val autoplayStartTimeout = Runnable {
-        if (autoplayTrailer) {
-            autoplaySkipId = titles.getOrNull(index)?.id
-            stopTrailer()
-        } else if (manualTrailer) {
-            onTrailerError(-1)
-        }
-    }
+    private val autoplayStartTimeout = Runnable { if (trailer.isActive) onTrailerError(-1) }
     private val applySettingsRunnable = Runnable { loadShowcase(userChange = true) }
 
     private val packageReceiver = object : BroadcastReceiver() {
@@ -337,7 +330,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         when {
             drawerOpen -> closeDrawer()
             trailer.isActive -> {
-                if (trailer.auto) autoplaySkipId = titles.getOrNull(index)?.id
+                if (trailer.auto) trailerAvailability.stoppedPreview = trailer.videoId
                 stopTrailer()
             }
             currentFocus === btnOpen || currentFocus === btnTrailer -> focusRow()
@@ -512,7 +505,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                     val playTrailer = manualTrailer
                     step(browse)
                     if (playTrailer) {
-                        if (titles.getOrNull(index)?.trailer != null) startTrailer()
+                        if (availableTrailer() != null) startTrailer()
                         else finishManualTrailer()
                     }
                 }
@@ -735,7 +728,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 titles = list.toMutableList().apply { add(index, current) }
             }
             updateTrailerButton()
-            if (current?.trailer == null && titles[index].trailer != null) scheduleAutoplay()
+            if (current?.trailer != titles[index].trailer && availableTrailer() != null) scheduleAutoplay()
             if (titles.size == 1) restartRotation() else updateRotation()
         }
     }
@@ -813,13 +806,14 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun showTitle(first: Boolean) {
         val t = titles.getOrNull(index) ?: return
+        // Don't leave the previous title's action clickable during the artwork transition.
+        updateTrailerButton()
         loadBackdrop(t.background)
         handler.removeCallbacks(autoplayRunnable)
         scheduleAutoplay()
         val parts = listOf(titleBox, metadata, descView)
         if (first) {
             bindInfo(t)
-            updateTrailerButton()
             infoBlock.fadeTo(1f, 400).start()
         } else {
             // Out: fade + drift 8dp down. In: staggered fade from 8dp above.
@@ -831,7 +825,6 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             handler.postDelayed({
                 if (titles.getOrNull(index)?.id != t.id) return@postDelayed // a refresh swaps in new objects
                 bindInfo(t)
-                updateTrailerButton()
                 parts.forEachIndexed { i, v ->
                     v.translationY = -8 * dp
                     val target = if (ambient && !ambientDesc && (v === descView)) 0f else 1f
@@ -916,13 +909,15 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         }
     }
 
+    private fun availableTrailer() = trailerAvailability.playable(titles.getOrNull(index)?.trailer)
+
     private fun updateTrailerButton() {
-        val title = titles.getOrNull(index)
+        val video = availableTrailer()
         val action = settings.trailerAction(
-            hasTrailer = title?.trailer != null,
+            hasTrailer = video != null,
             manual = manualTrailer,
             preview = autoplayTrailer,
-            blocked = npPlaying || title?.id == autoplaySkipId,
+            blocked = npPlaying || video == trailerAvailability.stoppedPreview,
         )
         val show = action != ShowcaseSettings.TrailerAction.HIDDEN
         if (!show && btnTrailer.isFocused) btnOpen.requestFocus()
@@ -1006,7 +1001,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     // region trailer
 
     private fun startTrailer() {
-        val id = titles.getOrNull(index)?.trailer ?: return
+        val id = availableTrailer() ?: return
         handler.removeCallbacks(autoplayRunnable)
         trailer.play(id)
         handler.removeCallbacks(autoplayStartTimeout)
@@ -1024,9 +1019,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     /** Autoplay after a title has been on screen for a few seconds. Never while music plays. */
     private fun tryAutoplay() {
         if (!settings.autoplayTrailers || trailer.isActive) return
-        val t = titles.getOrNull(index) ?: return
-        val id = t.trailer ?: return
-        if (t.id == autoplaySkipId) return
+        val id = availableTrailer() ?: return
+        if (id == trailerAvailability.stoppedPreview) return
         if (!started || drawerOpen || menu != null || settingsPopup != null || npPlaying) {
             scheduleAutoplay() // try again shortly
             return
@@ -1070,10 +1064,12 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     }
 
     override fun onTrailerError(code: Int) {
-        val wasMuted = trailer.auto
-        autoplaySkipId = titles.getOrNull(index)?.id
-        if (wasMuted) stopTrailer() else finishManualTrailer()
-        if (!wasMuted) Toast.makeText(this, "Trailer unavailable", Toast.LENGTH_SHORT).show()
+        val id = trailer.videoId ?: return
+        trailerAvailability.failed(id)
+        if (trailer.auto) stopTrailer() else {
+            finishManualTrailer()
+            Toast.makeText(this, "Trailer unavailable", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun scheduleUiFade() {
@@ -1385,7 +1381,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (s.intervalSec != old.intervalSec) restartRotation()
         if (s.autoplayTrailers != old.autoplayTrailers || s.autoplaySound != old.autoplaySound) {
             if (autoplayTrailer) stopTrailer()
-            if (s.autoplayTrailers) { autoplaySkipId = null; scheduleAutoplay() }
+            if (s.autoplayTrailers) { trailerAvailability.stoppedPreview = null; scheduleAutoplay() }
             updateTrailerButton()
         }
         if (s.musicView != old.musicView) updateMusicMode()

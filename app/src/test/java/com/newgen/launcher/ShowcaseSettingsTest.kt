@@ -6,6 +6,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShowcaseSettingsTest {
+    @Test fun failedVideoCannotBecomeAReplayButtonInAnyMode() {
+        val videos = TrailerAvailability()
+        val id = "abcdefghijk"
+        videos.stoppedPreview = id
+        assertEquals(id, videos.playable(id))
+        videos.failed(id)
+        assertNull(videos.playable(id))
+        assertNull(videos.playable(null))
+        for (settings in listOf(ShowcaseSettings(), ShowcaseSettings(autoplayTrailers = true),
+            ShowcaseSettings(autoplayTrailers = true, autoplaySound = true))) {
+            for (blocked in listOf(false, true)) {
+                assertEquals(ShowcaseSettings.TrailerAction.HIDDEN,
+                    settings.trailerAction(videos.playable(id) != null, false, false, blocked))
+            }
+        }
+    }
+
+    @Test fun failuresSurviveBrowsingButAllowReplacementTrailersAndANewSession() {
+        val videos = TrailerAvailability()
+        videos.failed("abcdefghijk")
+        videos.failed("lmnopqrstuv")
+        assertEquals("replacement", videos.playable("replacement"))
+        assertNull(videos.playable("abcdefghijk"))
+        assertEquals("abcdefghijk", TrailerAvailability().playable("abcdefghijk"))
+    }
+
     @Test fun soundAutoplayLeavesOnlyOpenBeforeAndDuringPlayback() {
         val settings = ShowcaseSettings(autoplayTrailers = true, autoplaySound = true)
         for (preview in listOf(false, true)) {
