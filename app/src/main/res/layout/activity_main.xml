@@ -65,7 +65,7 @@
 
     <View
         android:id="@+id/scrimLeft"
-        android:layout_width="640dp"
+        android:layout_width="700dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
         android:background="@drawable/scrim_left" />
@@ -105,18 +105,19 @@
                 android:shadowColor="#66000000"
                 android:shadowRadius="8"
                 android:textColor="#E6FFFFFF"
-                android:textSize="20sp" />
+                android:textSize="22sp" />
 
             <TextClock
                 android:id="@+id/date"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="2dp"
+                android:includeFontPadding="false"
                 android:format12Hour="EEE d MMM"
                 android:format24Hour="EEE d MMM"
                 android:shadowColor="#66000000"
                 android:shadowRadius="8"
-                android:textColor="#99FFFFFF"
+                android:textColor="#CEFFFFFF"
                 android:textSize="11sp" />
 
             <TextView
@@ -268,73 +269,84 @@
                     android:visibility="invisible" />
             </FrameLayout>
 
-            <TextView
-                android:id="@+id/genreLine"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:letterSpacing="0.02"
-                android:shadowColor="#99000000"
-                android:shadowRadius="8"
-                android:singleLine="true"
-                android:textColor="#B3FFFFFF"
-                android:textSize="12sp" />
-
             <LinearLayout
-                android:id="@+id/ratingLine"
+                android:id="@+id/metadata"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="12dp"
+                android:baselineAligned="false"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/runtime"
-                    style="@style/HeroLine"
-                    android:fontFamily="sans-serif-medium"
-                    android:letterSpacing="0.04" />
+                    android:id="@+id/genreLine"
+                    android:layout_width="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.02"
+                    android:shadowColor="#99000000"
+                    android:shadowRadius="8"
+                    android:singleLine="true"
+                    android:textColor="#D9FFFFFF"
+                    android:textSize="12sp" />
 
-                <TextView
-                    android:id="@+id/ratingDot"
-                    style="@style/HeroLine"
-                    android:layout_marginStart="8dp"
-                    android:layout_marginEnd="8dp"
-                    android:text="•"
-                    android:textColor="#80FFFFFF" />
-
-                <TextView
-                    android:id="@+id/imdbBadge"
+                <LinearLayout
+                    android:id="@+id/ratingLine"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/imdb_badge"
-                    android:fontFamily="sans-serif-black"
-                    android:includeFontPadding="false"
-                    android:paddingStart="3dp"
-                    android:paddingTop="1dp"
-                    android:paddingEnd="3dp"
-                    android:paddingBottom="1dp"
-                    android:text="IMDb"
-                    android:textColor="#FF000000"
-                    android:textSize="9sp" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/imdbScore"
-                    style="@style/HeroLine"
-                    android:layout_marginStart="5dp" />
+                    <TextView
+                        android:id="@+id/runtime"
+                        style="@style/HeroLine"
+                        android:fontFamily="sans-serif-medium"
+                        android:letterSpacing="0.04" />
+
+                    <TextView
+                        android:id="@+id/ratingDot"
+                        style="@style/HeroLine"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginEnd="8dp"
+                        android:text="•"
+                        android:textColor="#80FFFFFF" />
+
+                    <TextView
+                        android:id="@+id/imdbBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/imdb_badge"
+                        android:fontFamily="sans-serif-black"
+                        android:includeFontPadding="false"
+                        android:paddingStart="3dp"
+                        android:paddingTop="1dp"
+                        android:paddingEnd="3dp"
+                        android:paddingBottom="1dp"
+                        android:text="IMDb"
+                        android:textColor="#FF000000"
+                        android:textSize="9sp" />
+
+                    <TextView
+                        android:id="@+id/imdbScore"
+                        style="@style/HeroLine"
+                        android:layout_marginStart="5dp" />
+                </LinearLayout>
             </LinearLayout>
 
             <TextView
                 android:id="@+id/description"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
+                android:includeFontPadding="false"
                 android:ellipsize="end"
-                android:lineSpacingMultiplier="1.15"
+                android:lineSpacingMultiplier="1.13"
                 android:maxLines="3"
                 android:shadowColor="#99000000"
                 android:shadowRadius="8"
                 android:textColor="#E6FFFFFF"
-                android:textSize="13sp" />
+                android:textSize="14sp" />
 
             <LinearLayout
                 android:id="@+id/pills"
@@ -347,11 +359,35 @@
                 android:layout_marginTop="16dp"
                 android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/btnOpen"
-                    style="@style/Pill"
-                    android:drawableStart="@drawable/ic_open_title"
-                    android:text="@string/open" />
+                <FrameLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false">
+                    <TextView
+                        android:id="@+id/btnOpen"
+                        style="@style/Pill"
+                        android:drawableStart="@drawable/ic_open_title"
+                        android:text="@string/open" />
+
+                    <FrameLayout
+                        android:id="@+id/rotationIndicator"
+                        android:layout_width="0dp"
+                        android:layout_height="2dp"
+                        android:layout_gravity="bottom"
+                        android:layout_marginHorizontal="15dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="#2BFFFFFF">
+
+                        <View
+                            android:id="@+id/rotationFill"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="#BFFFFFFF"
+                            android:scaleX="0"
+                            android:transformPivotX="0dp" />
+                    </FrameLayout>
+                </FrameLayout>
 
                 <TextView
                     android:id="@+id/btnTrailer"
@@ -365,7 +401,7 @@
                     android:id="@+id/fullscreenHint"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="20dp"
+                    android:layout_marginStart="14dp"
                     android:drawableStart="@drawable/ic_remote_up"
                     android:drawablePadding="6dp"
                     android:gravity="center_vertical"
@@ -377,22 +413,6 @@
                     android:textSize="12sp"
                     android:visibility="gone" />
 
-                <FrameLayout
-                    android:id="@+id/rotationIndicator"
-                    android:layout_width="120dp"
-                    android:layout_height="2dp"
-                    android:layout_gravity="center_vertical"
-                    android:layout_marginStart="20dp"
-                    android:background="#40FFFFFF">
-
-                    <View
-                        android:id="@+id/rotationFill"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:background="#CCFFFFFF"
-                        android:scaleX="0"
-                        android:transformPivotX="0dp" />
-                </FrameLayout>
             </LinearLayout>
         </LinearLayout>
 
@@ -421,23 +441,23 @@
         android:layout_marginStart="48dp"
         android:layout_marginBottom="48dp"
         android:alpha="0"
-        android:gravity="bottom"
+        android:gravity="center_vertical"
         android:orientation="horizontal"
         android:visibility="gone">
 
         <ImageView
             android:id="@+id/mvCover"
-            android:layout_width="220dp"
-            android:layout_height="220dp"
+            android:layout_width="256dp"
+            android:layout_height="256dp"
             android:background="@drawable/cover_bg"
             android:elevation="16dp"
             android:importantForAccessibility="no"
             android:scaleType="centerCrop" />
 
         <LinearLayout
-            android:layout_width="420dp"
+            android:layout_width="460dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="28dp"
+            android:layout_marginStart="32dp"
             android:orientation="vertical">
 
             <TextView
@@ -448,8 +468,8 @@
                 android:letterSpacing="0.14"
                 android:singleLine="true"
                 android:textAllCaps="true"
-                android:textColor="#99FFFFFF"
-                android:textSize="10sp" />
+                android:textColor="#CAFFFFFF"
+                android:textSize="11sp" />
 
             <TextView
                 android:id="@+id/mvTitle"
@@ -460,7 +480,7 @@
                 android:fontFamily="sans-serif-medium"
                 android:maxLines="2"
                 android:textColor="#FFFFFFFF"
-                android:textSize="28sp" />
+                android:textSize="30sp" />
 
             <TextView
                 android:id="@+id/mvArtist"
@@ -470,14 +490,14 @@
                 android:ellipsize="end"
                 android:singleLine="true"
                 android:textColor="#BFFFFFFF"
-                android:textSize="16sp" />
+                android:textSize="17sp" />
 
             <ProgressBar
                 android:id="@+id/mvProgress"
                 style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent"
-                android:layout_height="3dp"
-                android:layout_marginTop="18dp"
+                android:layout_height="4dp"
+                android:layout_marginTop="22dp"
                 android:max="1000"
                 android:progressDrawable="@drawable/progress_thin" />
 
@@ -492,7 +512,7 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="start"
                     android:fontFeatureSettings="tnum"
-                    android:textColor="#99FFFFFF"
+                    android:textColor="#CAFFFFFF"
                     android:textSize="11sp" />
 
                 <TextView
@@ -501,7 +521,7 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="end"
                     android:fontFeatureSettings="tnum"
-                    android:textColor="#99FFFFFF"
+                    android:textColor="#CAFFFFFF"
                     android:textSize="11sp" />
             </FrameLayout>
         </LinearLayout>
@@ -526,28 +546,48 @@
         <View
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="#C8050608" />
+            android:background="@drawable/drawer_scrim" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="48dp"
-            android:layout_marginTop="36dp"
+            android:layout_marginTop="30dp"
             android:fontFamily="sans-serif-medium"
             android:text="@string/all_apps"
             android:textColor="#FFFFFFFF"
-            android:textSize="22sp" />
+            android:textSize="24sp" />
+
+        <TextView
+            android:id="@+id/drawerCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="39dp"
+            android:fontFeatureSettings="tnum"
+            android:textColor="#BFFFFFFF"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="39dp"
+            android:layout_marginEnd="48dp"
+            android:text="@string/drawer_options"
+            android:textColor="#D0FFFFFF"
+            android:textSize="13sp" />
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/grid"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_marginTop="80dp"
+            android:layout_marginTop="74dp"
             android:clipChildren="false"
             android:clipToPadding="false"
             android:overScrollMode="never"
             android:paddingStart="40dp"
-            android:paddingTop="10dp"
+            android:paddingTop="16dp"
             android:paddingEnd="40dp"
             android:paddingBottom="48dp" />
     </FrameLayout>

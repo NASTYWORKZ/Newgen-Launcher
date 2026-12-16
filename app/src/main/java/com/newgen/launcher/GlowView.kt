@@ -4,7 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.view.View
 import java.util.concurrent.ConcurrentHashMap
@@ -12,34 +15,61 @@ import java.util.concurrent.ConcurrentHashMap
 /** Soft coloured halo drawn behind a focused tile. [pad] is how far the halo reaches past the tile. */
 class GlowView(context: Context, private val pad: Float, private val radius: Float) : View(context) {
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val reach = radius + pad
+    private val paint = Paint()
+    private lateinit var top: Shader
+    private lateinit var left: Shader
+    private lateinit var corner: Shader
 
-    var color: Int = Color.WHITE
+    var color: Int = NEUTRAL
         set(value) {
             if (field == value) return
             field = value
-            paint.color = value
-            paint.setShadowLayer(pad * 0.85f, 0f, 0f, value)
+            updateShaders()
             invalidate()
         }
 
     init {
-        // setShadowLayer on shapes only works on a software layer; the view is small.
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
-        paint.color = color
-        paint.setShadowLayer(pad * 0.85f, 0f, 0f, color)
+        updateShaders()
     }
 
-    /** Told when the halo can or can no longer be seen, including when another app covers the launcher. */
-    var onShownChanged: ((Boolean) -> Unit)? = null
-
-    override fun onVisibilityAggregated(isVisible: Boolean) {
-        super.onVisibilityAggregated(isVisible)
-        onShownChanged?.invoke(isVisible)
+    private fun updateShaders() {
+        val rgb = color and 0xFFFFFF
+        val inner = rgb or 0x50000000
+        val middle = rgb or 0x14000000
+        val edgeStops = intArrayOf(inner, middle, rgb)
+        val edgeOffsets = floatArrayOf(0f, 0.55f, 1f)
+        top = LinearGradient(0f, -radius, 0f, -reach, edgeStops, edgeOffsets, Shader.TileMode.CLAMP)
+        left = LinearGradient(-radius, 0f, -reach, 0f, edgeStops, edgeOffsets, Shader.TileMode.CLAMP)
+        corner = RadialGradient(
+            0f, 0f, reach,
+            intArrayOf(inner, inner, middle, rgb),
+            floatArrayOf(0f, radius / reach, (radius + 0.55f * pad) / reach, 1f),
+            Shader.TileMode.CLAMP,
+        )
     }
+
+    // The strips and corner quadrants meet without overlapping.
+    override fun hasOverlappingRendering() = false
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawRoundRect(pad, pad, width - pad, height - pad, radius, radius, paint)
+        val halfWidth = width / 2f - reach
+        val halfHeight = height / 2f - reach
+        if (halfWidth <= 0f || halfHeight <= 0f) return
+        for (i in 0..3) {
+            val rightSide = i % 2 != 0
+            val bottomSide = i >= 2
+            val checkpoint = canvas.save()
+            canvas.translate(if (rightSide) width - reach else reach, if (bottomSide) height - reach else reach)
+            canvas.scale(if (rightSide) -1f else 1f, if (bottomSide) -1f else 1f)
+            paint.shader = corner
+            canvas.drawRect(-reach, -reach, 0f, 0f, paint)
+            paint.shader = top
+            canvas.drawRect(0f, -reach, halfWidth, -radius, paint)
+            paint.shader = left
+            canvas.drawRect(-reach, 0f, -radius, halfHeight, paint)
+            canvas.restoreToCount(checkpoint)
+        }
     }
 
     companion object {

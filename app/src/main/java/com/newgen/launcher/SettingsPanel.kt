@@ -2,6 +2,7 @@ package com.newgen.launcher
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -9,18 +10,20 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.ScrollView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * Centred settings overlay over a 50% scrim, same visual language as the long-press menu.
+ * Right-side TV settings panel with a scrollable list of D-pad controls.
  * Keeps the speed-test state, so the last result shows again when the panel is reopened.
  */
 class SettingsPanel(
@@ -36,54 +39,66 @@ class SettingsPanel(
     private val dp = context.resources.displayMetrics.density
     private var speedJob: Job? = null
     private var speedLast: String? = null
+    private fun px(value: Int) = (value * dp + 0.5f).toInt()
 
     /** Builds and shows the panel. [onShow] runs just before it appears, [onDismiss] after it closes. */
     fun show(onShow: (PopupWindow) -> Unit, onDismiss: (PopupWindow) -> Unit) {
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = ContextCompat.getDrawable(context, R.drawable.menu_bg)
-            val p = (8 * dp).toInt()
-            setPadding(p, p, p, p)
+            setPadding(px(18), 0, px(18), px(14))
         }
-        fun header(text: String) {
-            box.addView(TextView(context).apply {
-                this.text = text
-                letterSpacing = 0.14f
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-                setTextColor(0x80FFFFFF.toInt())
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                val top = if (box.childCount == 0) 6 else 14
-                setPadding((14 * dp).toInt(), (top * dp).toInt(), 0, (6 * dp).toInt())
-            })
+        fun header(text: String, icon: Int) {
+            val top = if (box.childCount == 0) 4 else 16
+            box.addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(12), px(top), px(12), px(8))
+                addView(ImageView(context).apply {
+                    setImageResource(icon)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(px(22), px(22)).apply { marginEnd = px(10) })
+                addView(TextView(context).apply {
+                    this.text = text
+                    letterSpacing = 0.10f
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(0xFFBFCFF1.toInt())
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val refreshers = mutableListOf<() -> Unit>()
         var firstOption: View? = null
         fun optionRow(label: String): Pair<LinearLayout, TextView> {
             val valueView = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                setTextColor(ContextCompat.getColorStateList(context, R.color.pill_text))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(ContextCompat.getColorStateList(context, R.color.settings_row_value))
                 gravity = Gravity.END
                 isDuplicateParentStateEnabled = true
-                layoutParams = LinearLayout.LayoutParams((160 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f)
             }
             val rowView = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = ContextCompat.getDrawable(context, R.drawable.menu_item_bg)
-                setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
+                background = ContextCompat.getDrawable(context, R.drawable.settings_row_background)
+                minimumHeight = px(48)
+                setPadding(px(14), px(8), px(14), px(8))
                 isFocusable = true
                 isClickable = true
                 addView(TextView(context).apply {
                     text = label
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setTextColor(ContextCompat.getColorStateList(context, R.color.menu_label))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                    setTextColor(ContextCompat.getColorStateList(context, R.color.settings_row_label))
                     isDuplicateParentStateEnabled = true
-                    layoutParams = LinearLayout.LayoutParams((130 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = px(12)
+                    }
                 })
                 addView(valueView)
             }
-            box.addView(rowView)
+            box.addView(rowView, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = px(4) })
             if (firstOption == null) firstOption = rowView
             return rowView to valueView
         }
@@ -112,7 +127,7 @@ class SettingsPanel(
         fun <T> next(list: List<T>, cur: T, dir: Int): T = list[(list.indexOf(cur).coerceAtLeast(0) + dir).mod(list.size)]
         fun mbpsText(v: Double) = if (v < 10) "%.1f".format(v) else "%.0f".format(v)
 
-        header("BACKGROUND")
+        header("BACKGROUND", R.drawable.settings_icon_background)
         option("Show", { settings().show.label }, { true }) { dir ->
             val s = settings()
             changeSettings(s.copy(show = next(ShowcaseSettings.Show.entries, s.show, dir)))
@@ -146,7 +161,7 @@ class SettingsPanel(
             val s = settings()
             changeSettings(s.copy(motion = next(ShowcaseSettings.Motion.entries, s.motion, dir)))
         }
-        header("PLAYBACK")
+        header("PLAYBACK", R.drawable.settings_icon_playback)
         option("Trailers", {
             val s = settings()
             if (!s.autoplayTrailers) "Manual" else if (s.autoplaySound) "Autoplay with sound" else "Autoplay muted"
@@ -160,7 +175,7 @@ class SettingsPanel(
             val s = settings()
             changeSettings(s.copy(musicView = !s.musicView))
         }
-        header("NETWORK")
+        header("NETWORK", R.drawable.settings_icon_network)
         option("Live traffic", { if (settings().network) "On" else "Off" }, { true }) { _ ->
             val s = settings()
             changeSettings(s.copy(network = !s.network))
@@ -187,7 +202,7 @@ class SettingsPanel(
             }
         }
 
-        header("APPS & SETTINGS")
+        header("APPS & SETTINGS", R.drawable.settings_icon_apps)
         fun command(title: String, label: String, target: Action) {
             val (row, value) = optionRow(title)
             value.text = label
@@ -196,7 +211,7 @@ class SettingsPanel(
         command("Hidden apps", "Manage", Action.HIDDEN)
         command("Back up settings", "Save file", Action.EXPORT)
         command("Restore settings", "Choose file", Action.IMPORT)
-        header("NEWGEN · v${updates.installed}")
+        header("NEWGEN · v${updates.installed}", R.drawable.settings_icon_update)
         option("Auto updates", { if (settings().autoUpdates) "Daily" else "Off" }, { true }) { _ ->
             val s = settings()
             changeSettings(s.copy(autoUpdates = !s.autoUpdates))
@@ -206,25 +221,45 @@ class SettingsPanel(
         val (checkRow, checkValue) = optionRow("Check GitHub")
         checkValue.text = "Check now"
         checkRow.setOnClickListener { updates.checkNow() }
-        val updateObserver = scope.launch {
-            updates.status.collect { status ->
-                updateValue.text = status.message
-                if (status.tag == null && checkRow.hasFocus()) updateRow.requestFocus()
-                checkRow.visibility = if (status.tag != null) View.VISIBLE else View.GONE
-            }
+        fun renderUpdate(status: LauncherUpdates.Status) {
+            updateValue.text = status.message
+            if (status.tag == null && checkRow.hasFocus()) updateRow.requestFocus()
+            checkRow.visibility = if (status.tag != null) View.VISIBLE else View.GONE
         }
+        val openingStatus = updates.status.value
+        renderUpdate(openingStatus)
+        val updateObserver = scope.launch { updates.status.collect { renderUpdate(it) } }
         command("Release notes", "Open GitHub", Action.RELEASES)
         val scroll = ScrollView(context).apply {
             isFocusable = false
             isVerticalScrollBarEnabled = true
-            addView(box)
+            addView(box, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        val panel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(context, R.drawable.settings_panel_background)
+            clipToOutline = true
+            addView(TextView(context).apply {
+                text = "Settings"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+                setTextColor(Color.WHITE)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(px(30), px(18), px(30), px(12))
+                ViewCompat.setAccessibilityHeading(this, true)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         val scrim = FrameLayout(context).apply {
-            val inset = (24 * dp).toInt()
-            setPadding(0, inset, 0, inset)
-            setBackgroundColor(0x80000000.toInt())
-            addView(scroll, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
+            val inset = px(20)
+            val availableWidth = root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            setPadding(inset, inset, inset, inset)
+            setBackgroundColor(0x99040812.toInt())
+            addView(panel, FrameLayout.LayoutParams(
+                minOf(px(480), (availableWidth - 2 * inset).coerceAtLeast(1)),
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.END or Gravity.CENTER_VERTICAL,
             ))
         }
         val popup = PopupWindow(scrim, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, true)
@@ -238,6 +273,6 @@ class SettingsPanel(
         }
         onShow(popup)
         popup.showAtLocation(root, Gravity.CENTER, 0, 0)
-        firstOption?.requestFocus()
+        (if (openingStatus.canInstall) updateRow else firstOption)?.requestFocus()
     }
 }

@@ -44,6 +44,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -80,6 +81,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private lateinit var titleBox: View
     private lateinit var logo: ImageView
     private lateinit var titleView: TextView
+    private lateinit var metadata: View
     private lateinit var genreLine: TextView
     private lateinit var ratingLine: View
     private lateinit var runtimeView: TextView
@@ -360,6 +362,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         titleBox = findViewById(R.id.titleBox)
         logo = findViewById(R.id.logo)
         titleView = findViewById(R.id.title)
+        metadata = findViewById(R.id.metadata)
         genreLine = findViewById(R.id.genreLine)
         ratingLine = findViewById(R.id.ratingLine)
         runtimeView = findViewById(R.id.runtime)
@@ -455,6 +458,14 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     }
 
     private fun setupPills() {
+        // A match-parent track would expand the wrap-content button to the full row width.
+        btnOpen.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) {
+                rotationIndicator.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                    width = (right - left - marginStart - marginEnd).coerceAtLeast(0)
+                }
+            }
+        }
         for (button in listOf(btnOpen, btnTrailer)) {
             button.setOnFocusChangeListener { view, focused ->
                 val scale = if (focused) 1.055f else 1f
@@ -614,7 +625,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     /** Logo + meta lines slide to the bottom-left margin at 80% scale. */
     private fun retargetAmbientInfo(duration: Long) {
         if (!ambient) return
-        val anchor = listOfNotNull(descView.takeIf { ambientDesc }, ratingLine, genreLine, titleBox).first { it.isVisible }
+        val anchor = listOfNotNull(descView.takeIf { ambientDesc }, metadata, titleBox).first { it.isVisible }
         infoBlock.pivotX = 0f
         infoBlock.pivotY = anchor.bottom.toFloat()
         val target = (root.height - 48 * dp) - (infoBlock.top + anchor.bottom)
@@ -649,7 +660,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         val d = if (animate) 900L else 0L
         if (on) {
             musicBg.setImageBitmap(npBlurBitmap) // a blur still being made is set by setArt
-            musicBg.setColorFilter(Color.argb(115, 0, 0, 0), PorterDuff.Mode.SRC_ATOP)
+            musicBg.setColorFilter(Color.argb(98, 9, 12, 22), PorterDuff.Mode.SRC_ATOP)
             musicBg.visibility = View.VISIBLE
             musicBg.fadeTo(1f, d).start()
             musicView.visibility = View.VISIBLE
@@ -772,10 +783,14 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         if (!rotationShouldRun()) rotationAnim.pause()
     }
 
-    // Reuse the paused progress bar's space for a non-focusable remote hint.
+    // From an app, the first Up selects Open and the second enters fullscreen.
     private fun updateActionHint() {
         val focused = btnOpen.hasFocus() || btnTrailer.hasFocus()
-        fullscreenHint.isVisible = focused && !manualTrailer
+        val fromRow = autoplayTrailer && currentFocus?.let(::isInRow) == true
+        fullscreenHint.isVisible = (focused || fromRow) && !manualTrailer
+        if (fullscreenHint.isVisible) {
+            fullscreenHint.setText(if (focused) R.string.fullscreen_hint else R.string.fullscreen_twice)
+        }
         rotationIndicator.isVisible = !focused && !trailer.isActive && titles.size > 1 && wallClock(1000L) != null
     }
 
@@ -801,7 +816,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         loadBackdrop(t.background)
         handler.removeCallbacks(autoplayRunnable)
         scheduleAutoplay()
-        val parts = listOf(titleBox, genreLine, ratingLine, descView)
+        val parts = listOf(titleBox, metadata, descView)
         if (first) {
             bindInfo(t)
             updateTrailerButton()
@@ -881,6 +896,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         imdbScore.text = t.rating
         ratingDot.isVisible = hasRating && rt.isNotBlank()
         ratingLine.isVisible = hasRating || rt.isNotBlank()
+        metadata.isVisible = genreLine.isVisible || ratingLine.isVisible
+        genreLine.setPaddingRelative(0, 0, if (ratingLine.isVisible) (12 * dp).toInt() else 0, 0)
         descView.text = t.description
         descView.isVisible = t.description.isNotBlank()
     }
@@ -1038,7 +1055,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     override fun onTrailerPlaying() {
         handler.removeCallbacks(autoplayStartTimeout)
-        trailerContainer.fadeTo(1f, 600).start()
+        trailerContainer.fadeTo(1f, 650).setInterpolator(easeInOut).start()
         if (!trailer.auto) scheduleUiFade()
     }
 
@@ -1117,6 +1134,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
 
     private fun refreshDrawer() {
         drawerAdapter.submit(allApps.filterNot { it.packageName in hidden })
+        val count = drawerAdapter.itemCount
+        findViewById<TextView>(R.id.drawerCount).text = resources.getQuantityString(R.plurals.drawer_count, count, count)
         if (drawerAdapter.itemCount == 0) {
             closeDrawer()
             toast("No visible apps · Manage hidden apps in Settings")
@@ -1398,6 +1417,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         npSource.text = info.source
         mvTitle.text = info.title
         mvArtist.text = info.artist
+        mvArtist.isVisible = info.artist.isNotBlank()
         mvSource.text = info.source
         if (info.durationMs > 0) {
             val p = (info.positionMs * 1000 / info.durationMs).toInt()
@@ -1469,7 +1489,8 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
         val token = ++npArtToken
         npArtJob?.cancel()
         npBlurBitmap = null
-        musicBg.setImageDrawable(null)
+        // Keep the old colour wash until the next track's blur is ready.
+        if (!musicMode || bitmap == null) musicBg.setImageDrawable(null)
         if (bitmap == null) {
             npGlowBitmap = null
             glow.setImageBitmap(null)
@@ -1485,7 +1506,19 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             npGlowBitmap = glowBmp
             npBlurBitmap = blurBmp
             glow.setImageBitmap(glowBmp)
-            if (musicMode) musicBg.setImageBitmap(blurBmp)
+            if (musicMode) {
+                val previous = (musicBg.drawable as? BitmapDrawable)?.bitmap
+                if (previous != null && blurBmp != null && motion(450) > 0 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    val transition = android.graphics.drawable.TransitionDrawable(arrayOf(
+                        BitmapDrawable(resources, previous), BitmapDrawable(resources, blurBmp)
+                    ))
+                    musicBg.setImageDrawable(transition)
+                    transition.startTransition(motion(450).toInt())
+                    musicBg.postDelayed({
+                        if (musicBg.drawable === transition) musicBg.setImageBitmap(blurBmp)
+                    }, motion(450) + 32)
+                } else musicBg.setImageBitmap(blurBmp)
+            }
             updateGlow()
         }
     }

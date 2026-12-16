@@ -90,6 +90,7 @@ class TrailerPlayer(
 
     fun stop() {
         token++
+        container.animate().cancel()
         videoId = null
         webView?.let { wv ->
             container.removeView(wv)
@@ -144,13 +145,14 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
 <script>
 var tag=document.createElement('script');tag.src='https://www.youtube.com/iframe_api';
 document.body.appendChild(tag);
-var player;
+var player, revealed=false, revealTimer;
 // cc_load_policy alone does not stop auto-captions; unload the module whenever the API changes.
 function noCaptions(){try{player.unloadModule('captions');player.unloadModule('cc');player.setOption('captions','track',{});}catch(x){}}
 function onYouTubeIframeAPIReady(){
   player=new YT.Player('player',{
     width:'100%',height:'100%',videoId:'$id',
-    playerVars:{autoplay:1,controls:0,disablekb:1,fs:0,rel:0,iv_load_policy:3,modestbranding:1,
+    // Start once in onReady, after configuring sound.
+    playerVars:{autoplay:0,controls:0,disablekb:1,fs:0,rel:0,iv_load_policy:3,
       playsinline:1,cc_load_policy:0,enablejsapi:1,origin:'$ORIGIN'},
     events:{
       onReady:function(e){
@@ -158,8 +160,17 @@ function onYouTubeIframeAPIReady(){
         NewGen.onReady();
         noCaptions(); e.target.playVideo();},
       onApiChange:function(e){noCaptions();},
-      onStateChange:function(e){if(e.data==1){noCaptions();} NewGen.onState(e.data);},
-      onError:function(e){NewGen.onError(e.data);}
+      onStateChange:function(e){
+        clearTimeout(revealTimer);
+        if(e.data!==1){NewGen.onState(e.data);return;}
+        noCaptions();
+        // An initial PLAYING can immediately switch back to BUFFERING on a cold WebView.
+        if(!revealed) revealTimer=setTimeout(function(){
+          revealed=true;
+          NewGen.onState(1);
+        },150);
+      },
+      onError:function(e){clearTimeout(revealTimer);NewGen.onError(e.data);}
     }});
 }
 </script>

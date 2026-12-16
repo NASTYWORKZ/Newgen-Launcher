@@ -19,4 +19,10 @@
     <string name="choose_banner">Choose banner</string>
     <string name="choose_icon">Choose icon</string>
     <string name="reset_art">Reset artwork</string>
+    <string name="drawer_options">Hold OK for app options</string>
+    <plurals name="drawer_count">
+        <item quantity="one">%d app</item>
+        <item quantity="other">%d apps</item>
+    </plurals>
+    <string name="fullscreen_twice">Twice for fullscreen</string>
 </resources>
