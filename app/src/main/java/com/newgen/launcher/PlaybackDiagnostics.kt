@@ -59,7 +59,7 @@ class PlaybackDiagnostics {
     }
 
     /** Shows a snapshot over settings using the attached launcher [root] as the window host. */
-    fun show(context: Context, root: View, version: String, onDismiss: () -> Unit) {
+    fun show(context: Context, root: View, version: String, focusAccent: Int, onDismiss: () -> Unit) {
         if (!root.isAttachedToWindow || popup?.isShowing == true) return
 
         val metrics = root.resources.displayMetrics
@@ -114,6 +114,7 @@ class PlaybackDiagnostics {
             minimumHeight = px(48)
             backgroundTintList = null
             background = ContextCompat.getDrawable(context, R.drawable.settings_row_background)
+            tintFocus(focusAccent)
             setTextColor(ContextCompat.getColorStateList(context, R.color.settings_row_label))
             isFocusableInTouchMode = true
             setOnKeyListener { _, keyCode, event ->

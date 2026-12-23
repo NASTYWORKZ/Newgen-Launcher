@@ -34,6 +34,7 @@ class SettingsPanel(
     private val changeSettings: (ShowcaseSettings) -> Unit,
     private val action: (Action) -> Unit,
     private val updates: LauncherUpdates,
+    private val accent: () -> Int,
 ) {
     enum class Action { HIDDEN, EXPORT, IMPORT, RELEASES, DIAGNOSTICS }
     private val dp = context.resources.displayMetrics.density
@@ -81,6 +82,7 @@ class SettingsPanel(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = ContextCompat.getDrawable(context, R.drawable.settings_row_background)
+                tintFocus(accent())
                 minimumHeight = px(48)
                 setPadding(px(14), px(8), px(14), px(8))
                 isFocusable = true

@@ -1,6 +1,7 @@
 package com.newgen.launcher
 
 import android.animation.ValueAnimator
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -61,6 +62,7 @@ class AppCardAdapter(
         private val dim: View = v.findViewById(R.id.dim)
         private val ring: View = v.findViewById(R.id.ring)
         private val label: TextView = v.findViewById(R.id.label)
+        private val ringWidth = (2 * v.resources.displayMetrics.density).roundToInt()
         private val halo: GlowView
         private var focusProgress = 0f
         private var focusAnimator: ValueAnimator? = null
@@ -145,8 +147,9 @@ class AppCardAdapter(
                 art == null -> icon.setImageDrawable(app.icon)
                 else -> icon.setImageDrawable(null)
             }
-            halo.color = if (app.isSpecial) GlowView.NEUTRAL
-                else GlowView.dominantColor(app.packageName, art ?: app.icon)
+            halo.color = app.accent
+            // A background tint would also fill the shape's transparent middle, so recolour the stroke itself.
+            (ring.background.mutate() as GradientDrawable).setStroke(ringWidth, halo.color)
             resetFocus(itemView.isFocused)
         }
 

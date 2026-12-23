@@ -177,6 +177,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private var drawerBgJob: Job? = null
     private var favourites: MutableList<String> = mutableListOf()
     private var lastRowPosition = 0
+    private var accent = GlowView.NEUTRAL
     private var initialFocusDone = false
 
     // ui state
@@ -195,7 +196,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private var hidden = emptySet<String>()
     private var appLoadJob: Job? = null
     private val settingsPanel by lazy {
-        SettingsPanel(this, scope, root, { settings }, ::changeSettings, ::settingsAction, updates)
+        SettingsPanel(this, scope, root, { settings }, ::changeSettings, ::settingsAction, updates, { accent })
     }
     private fun motion(ms: Long) = settings.motion.duration(ms)
 
@@ -467,7 +468,10 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 }
             },
             onMenu = { app, pos, v -> if (!app.isSpecial) showMenu(app, pos, v, inRow = true) },
-            onFocus = { lastRowPosition = it },
+            onFocus = {
+                lastRowPosition = it
+                followAccent(rowAdapter.items[it])
+            },
         )
         row.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         row.adapter = rowAdapter
@@ -481,10 +485,19 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
             drawerMode = true,
             onClick = { app, _ -> launch(app.packageName) },
             onMenu = { app, pos, v -> showMenu(app, pos, v, inRow = false) },
+            onFocus = { followAccent(drawerAdapter.items[it]) },
         )
         grid.layoutManager = GridLayoutManager(this, 6)
         grid.adapter = drawerAdapter
         grid.itemAnimator = null
+    }
+
+    /** Buttons and settings take the colour of the last focused app; the All apps and Settings tiles keep it. */
+    private fun followAccent(app: AppEntry) {
+        if (app.isSpecial) return
+        accent = app.accent
+        btnOpen.tintFocus(accent)
+        btnTrailer.tintFocus(accent)
     }
 
     private fun setupPills() {
@@ -1397,6 +1410,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setTextColor(ContextCompat.getColorStateList(context, R.color.pill_text))
                 background = ContextCompat.getDrawable(context, R.drawable.menu_item_bg)
+                tintFocus(app.accent)
                 minWidth = (190 * dp).toInt()
                 setPadding((16 * dp).toInt(), (9 * dp).toInt(), (16 * dp).toInt(), (9 * dp).toInt())
                 isFocusable = true
@@ -1524,7 +1538,7 @@ class MainActivity : AppCompatActivity(), TrailerPlayer.Listener {
     private fun settingsAction(action: SettingsPanel.Action) {
         if (action != SettingsPanel.Action.DIAGNOSTICS) settingsPopup?.dismiss()
         when (action) {
-            SettingsPanel.Action.DIAGNOSTICS -> diagnostics.show(this, root, updates.installed) { resetIdle() }
+            SettingsPanel.Action.DIAGNOSTICS -> diagnostics.show(this, root, updates.installed, accent) { resetIdle() }
             SettingsPanel.Action.HIDDEN -> {
                 if (hidden.isEmpty()) {
                     toast("No hidden apps · Hold OK on an app to hide it")

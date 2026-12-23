@@ -30,6 +30,9 @@ data class AppEntry(
     }
 
     val isSpecial get() = packageName == ALL_APPS || packageName == SETTINGS
+
+    /** Highlight colour taken from the tile's artwork. */
+    val accent get() = if (isSpecial) GlowView.NEUTRAL else GlowView.dominantColor(packageName, banner ?: icon)
 }
 
 class AppRepository(private val context: Context) {

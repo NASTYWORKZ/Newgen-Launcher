@@ -1,11 +1,13 @@
 package com.newgen.launcher
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
@@ -35,8 +37,8 @@ class GlowView(context: Context, private val pad: Float, private val radius: Flo
 
     private fun updateShaders() {
         val rgb = color and 0xFFFFFF
-        val inner = rgb or 0x50000000
-        val middle = rgb or 0x14000000
+        val inner = rgb or (0x99 shl 24)
+        val middle = rgb or 0x33000000
         val edgeStops = intArrayOf(inner, middle, rgb)
         val edgeOffsets = floatArrayOf(0f, 0.55f, 1f)
         top = LinearGradient(0f, -radius, 0f, -reach, edgeStops, edgeOffsets, Shader.TileMode.CLAMP)
@@ -97,26 +99,51 @@ class GlowView(context: Context, private val pad: Float, private val radius: Flo
             val px = IntArray(n * n)
             bmp.getPixels(px, 0, n, 0, 0, n, n)
             bmp.recycle()
-            val buckets = 12
-            val weight = FloatArray(buckets)
-            val sumH = FloatArray(buckets); val sumS = FloatArray(buckets); val sumV = FloatArray(buckets)
-            val hsv = FloatArray(3)
-            for (p in px) {
-                if (Color.alpha(p) < 128) continue
-                Color.colorToHSV(p, hsv)
-                val w = hsv[1] * hsv[1] * hsv[2]
-                if (w < 0.04f) continue
-                val b = ((hsv[0] / 360f) * buckets).toInt().coerceIn(0, buckets - 1)
-                weight[b] += w; sumH[b] += hsv[0] * w; sumS[b] += hsv[1] * w; sumV[b] += hsv[2] * w
-            }
-            val best = weight.indices.maxByOrNull { weight[it] } ?: return NEUTRAL
-            val w = weight[best]
-            if (w < 2f) return NEUTRAL
-            return Color.HSVToColor(floatArrayOf(
-                sumH[best] / w,
-                (sumS[best] / w).coerceIn(0.55f, 0.95f),
-                (sumV[best] / w).coerceAtLeast(0.9f),
-            ))
+            val hsv = px.filter { Color.alpha(it) >= 128 }
+                .map { p -> FloatArray(3).also { Color.colorToHSV(p, it) } }
+            return predominant(hsv)?.let { Color.HSVToColor(it) } ?: NEUTRAL
         }
     }
+}
+
+/** Predominant hue of [pixels] (hue, saturation, value), brightened enough to glow; null for grey artwork. */
+internal fun predominant(pixels: List<FloatArray>): FloatArray? {
+    val buckets = 12
+    val weight = FloatArray(buckets)
+    val sumH = FloatArray(buckets); val sumS = FloatArray(buckets); val sumV = FloatArray(buckets)
+    for ((h, s, v) in pixels) {
+        val w = s * s * v
+        if (w < 0.04f) continue
+        // Buckets are centred on the primary hues, so reds on both sides of 0 degrees count together.
+        val shifted = (h + 15f) % 360f
+        val b = (shifted / 30f).toInt().coerceIn(0, buckets - 1)
+        weight[b] += w; sumH[b] += shifted * w; sumS[b] += s * w; sumV[b] += v * w
+    }
+    val best = weight.indices.maxByOrNull { weight[it] } ?: return null
+    val w = weight[best]
+    // Low enough for a small coloured logo on grey artwork, above a stray tinted pixel.
+    if (w < 0.75f) return null
+    return floatArrayOf(
+        (sumH[best] / w - 15f + 360f) % 360f,
+        (sumS[best] / w).coerceIn(0.55f, 0.95f),
+        (sumV[best] / w).coerceAtLeast(0.9f),
+    )
+}
+
+/** [accent] mixed towards white, so the dark text of a focused control stays readable on it. */
+internal fun softAccent(accent: Int): Int {
+    fun mix(shift: Int): Int {
+        val c = (accent shr shift) and 0xFF
+        return (c * 35 + 255 * 65) / 100 shl shift
+    }
+    return (0xFF shl 24) or mix(16) or mix(8) or mix(0)
+}
+
+/** Colours this control's white focused background with [accent]; its other states stay as drawn. */
+internal fun View.tintFocus(accent: Int) {
+    backgroundTintMode = PorterDuff.Mode.MULTIPLY
+    backgroundTintList = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+        intArrayOf(softAccent(accent), Color.WHITE),
+    )
 }
